@@ -1,0 +1,69 @@
+{
+  "%1 %2": "%1 %2",
+  "%n h": {
+    "one": "%n h",
+    "other": "%n h"
+  },
+  "%n min": {
+    "one": "%n min",
+    "other": "%n min"
+  },
+  "%n unread": {
+    "one": "%n unread",
+    "other": "%n unread"
+  },
+  "%n waiting": {
+    "one": "%n waiting",
+    "other": "%n waiting"
+  },
+  "%n waiting for the next batch at %1": {
+    "one": "%n waiting for the next batch at %1",
+    "other": "%n waiting for the next batch at %1"
+  },
+  "Archived": "Archived",
+  "Back %1": "Back %1",
+  "Bring it back": "Bring it back",
+  "Cancel": "Cancel",
+  "Check for mail": "Check for mail",
+  "Checking Gmail…": "Checking Gmail…",
+  "Close the deck": "Close the deck",
+  "Couldn't check Gmail: %1": "Couldn't check Gmail: %1",
+  "Couldn't release the waiting mail: %1": "Couldn't release the waiting mail: %1",
+  "Couldn't update Gmail: %1": "Couldn't update Gmail: %1",
+  "Demo": "Demo",
+  "Done": "Done",
+  "Done: archive it": "Done: archive it",
+  "Enter sends, Shift+Enter starts a new line": "Enter sends, Shift+Enter starts a new line",
+  "Keyboard shortcuts": "Keyboard shortcuts",
+  "Mail Deck": "Mail Deck",
+  "Move between threads": "Move between threads",
+  "Moved to Someday": "Moved to Someday",
+  "Moved to To do": "Moved to To do",
+  "Next batch": "Next batch",
+  "Next week": "Next week",
+  "Next working day": "Next working day",
+  "Nothing unread": "Nothing unread",
+  "Open": "Open",
+  "Open in Gmail": "Open in Gmail",
+  "Release now": "Release now",
+  "Release waiting mail now": "Release waiting mail now",
+  "Remind": "Remind",
+  "Remind: bring it back later": "Remind: bring it back later",
+  "Reply": "Reply",
+  "Reply to %1": "Reply to %1",
+  "Send": "Send",
+  "Sending reply…": "Sending reply…",
+  "Show or hide the shortcuts": "Show or hide the shortcuts",
+  "Someday": "Someday",
+  "Swipe a thread right for Done, left for To do.": "Swipe a thread right for Done, left for To do.",
+  "The next batch lands at %1": "The next batch lands at %1",
+  "This evening": "This evening",
+  "To do": "To do",
+  "Tomorrow": "Tomorrow",
+  "Undo": "Undo",
+  "next batch %1": "next batch %1",
+  "no date": "no date",
+  "now": "now",
+  "tomorrow %1": "tomorrow %1",
+  "yesterday": "yesterday"
+}

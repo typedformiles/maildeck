@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mail Deck
+Comment=Triage unread Gmail from an overlay
+Exec=maildeck
+Icon=maildeck
+Terminal=false
+Categories=Network;Email;
+StartupWMClass=maildeck

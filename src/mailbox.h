@@ -1,0 +1,52 @@
+#pragma once
+
+#include <QDateTime>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QUrl>
+
+// One conversation in the inbox, as much of it as the deck shows.
+struct MailThread {
+    QString id;
+    QString sender;
+    QString address;
+    QString subject;
+    QString snippet;
+    QDateTime received;
+    int messages = 1;
+};
+
+// Where the mail lives. Gmail in use, a fake in the tests and the demo. Every
+// call answers later, by signal, so nothing waits on the network on the GUI
+// thread. A change returns a request number that `finished` reports, with an
+// empty error when it worked.
+class Mailbox : public QObject {
+    Q_OBJECT
+
+public:
+    using QObject::QObject;
+
+    // Unread threads in the inbox, newest first, and how many wait in Held.
+    virtual void fetch() = 0;
+
+    virtual int archive(const QString &thread) = 0;
+    // Labels the thread To do and takes it out of the inbox.
+    virtual int todo(const QString &thread) = 0;
+    // Takes the thread out of the inbox until `when`; an invalid `when` is Someday.
+    virtual int remind(const QString &thread, const QDateTime &when) = 0;
+    // Replies to everyone in the thread, then archives it.
+    virtual int reply(const QString &thread, const QString &text) = 0;
+    // Undoes any of the above but a sent reply: back in the inbox, unread,
+    // without the deck's labels.
+    virtual int restore(const QString &thread) = 0;
+    // Moves everything in Held to the inbox now, ahead of the next batch.
+    virtual int releaseHeld() = 0;
+
+    virtual QUrl webUrl(const QString &thread) const = 0;
+
+signals:
+    void fetched(const QList<MailThread> &threads, int held);
+    void fetchFailed(const QString &error);
+    void finished(int request, const QString &error);
+};
