@@ -189,6 +189,9 @@ ApplicationWindow {
                 Layout.leftMargin: 10
                 spacing: 14
 
+                GmailMark {
+                    Layout.alignment: Qt.AlignVCenter
+                }
                 Label {
                     text: qsTr("Mail Deck")
                     color: theme.foreground
