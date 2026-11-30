@@ -616,7 +616,7 @@ private slots:
                 return {200, json({{"id", id},
                                    {"messages", QJsonArray{message("\"Harley, Q\" <q@x.example>", "me@w.example",
                                                                    "Budget " + id, id == "old" ? 1000 : 2000,
-                                                                   "Tom &amp; Jerry&#39;s")}}})};
+                                                                   "Tom &amp; Jerry&#39;s", {}, "<" + id + "@mail.x.example>")}}})};
             }
             return {404, R"({"error": {"message": "no such thing"}})"};
         };
@@ -648,6 +648,8 @@ private slots:
         QCOMPARE(first.value("address").toString(), QString("q@x.example"));
         QCOMPARE(first.value("snippet").toString(), QString("Tom & Jerry's"));
         QCOMPARE(first.value("received").toString(), QString("1970-01-01T00:00:01Z"));
+        QCOMPARE(first.value("messageId").toString(), QString("<old@mail.x.example>"));
+        QVERIFY(google.matching("GET", "/gmail/v1/users/me/threads/old").last().path.contains("metadataHeaders=Message-ID"));
 
         // No matches is an empty answer, not an error.
         problem = "unanswered";

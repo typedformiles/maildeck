@@ -15,6 +15,9 @@ struct MailThread {
     QString snippet;
     QDateTime received;
     int messages = 1;
+    // The newest message's Message-ID header, when it was asked for. Gmail's
+    // web app can't open every API thread id, but finds any message by this.
+    QString messageId = {};
 };
 
 // Where the mail lives. Gmail in use, a fake in the tests and the demo. Every

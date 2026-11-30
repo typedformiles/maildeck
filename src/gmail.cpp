@@ -142,6 +142,7 @@ MailThread threadFromJson(const QJsonObject &thread) {
         t.address = from.first().email;
     }
     t.snippet = decodeEntities(newest.value("snippet").toString());
+    t.messageId = header(newest, "Message-ID").trimmed();
     t.received = QDateTime::fromMSecsSinceEpoch(newest.value("internalDate").toString().toLongLong());
     return t;
 }
@@ -223,7 +224,8 @@ QByteArray searchJson(const QList<MailThread> &threads) {
                             {"subject", t.subject},
                             {"snippet", t.snippet},
                             {"received", t.received.toUTC().toString(Qt::ISODate)},
-                            {"messages", t.messages}};
+                            {"messages", t.messages},
+                            {"messageId", t.messageId}};
     }
     return QJsonDocument(QJsonObject{{"threads", list}}).toJson(QJsonDocument::Compact);
 }
@@ -437,7 +439,8 @@ void GmailMailbox::search(const QString &query, int max,
              gathering->waiting = int(listed.size());
              for (int i = 0; i < listed.size(); ++i) {
                  const QString id = listed[i].toObject().value("id").toString();
-                 call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject", {},
+                 call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
+                                               "&metadataHeaders=Message-ID", {},
                       [gathering, done, i](const QJsonObject &thread, const QString &error) {
                           if (error.isEmpty())
                               gathering->threads[i] = gmail::threadFromJson(thread);
