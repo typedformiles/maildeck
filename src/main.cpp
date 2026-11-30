@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QNetworkAccessManager>
 #include <QLocalServer>
@@ -14,6 +16,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
+#include <algorithm>
 #include <cstdio>
 
 #include "backend.h"
@@ -26,8 +29,11 @@
 
 namespace {
 
+const QString gmailScope = "https://www.googleapis.com/auth/gmail.modify";
+
 int usage(FILE *to, int code) {
     std::fputs("Usage: maildeck [open] [--stay]   open the deck (a second launch closes it)\n"
+               "       maildeck search <query> [--max N]   print matching threads as JSON\n"
                "\n"
                "  --stay   keep the deck open when it loses focus\n"
                "  --demo   use made-up mail instead of Gmail\n",
@@ -35,9 +41,77 @@ int usage(FILE *to, int code) {
     return code;
 }
 
+// `maildeck search <query> [--max N]`: Gmail's matches for a search, as JSON
+// on stdout, for Osearchy to list. No window, and read-only; it uses the
+// deck's own sign-in. Exits 0 with {"threads": [...]}, 1 with {"error": ...}
+// when something failed, and 2 when Mail Deck isn't signed in yet.
+int searchCommand(int argc, char *argv[]) {
+    int max = 8;
+    QStringList words;
+    for (int i = 2; i < argc; ++i) {
+        const QByteArray arg(argv[i]);
+        if (arg == "--json")
+            continue;  // JSON is the only output; accepted for clarity
+        if (arg == "--max" && i + 1 < argc) {
+            max = std::clamp(QByteArray(argv[++i]).toInt(), 1, 25);
+            continue;
+        }
+        words << QString::fromLocal8Bit(arg);
+    }
+    const QString query = words.join(' ').trimmed();
+    if (query.isEmpty())
+        return usage(stderr, 1);
+
+    QCoreApplication app(argc, argv);
+    app.setApplicationName("maildeck");
+    const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/maildeck";
+    QNetworkAccessManager network;
+    Keyring keyring;
+    GoogleAuth auth(config + "/client_secret.json", gmailScope, &keyring, &network);
+    GmailMailbox gmailbox(&auth, &network);
+
+    bool done = false, searching = false;
+    auto finish = [&](int code, const QByteArray &json) {
+        if (std::exchange(done, true))
+            return;
+        std::fwrite(json.constData(), 1, size_t(json.size()), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+        app.exit(code);
+    };
+    auto error = [](const QString &message) {
+        return QJsonDocument(QJsonObject{{"error", message}}).toJson(QJsonDocument::Compact);
+    };
+    auto go = [&] {
+        if (auth.state() == GoogleAuth::State::SignedOut) {
+            finish(2, error(!auth.problem().isEmpty()
+                                ? auth.problem()
+                                : QStringLiteral("Mail Deck isn't signed in to Gmail yet: open it and choose Connect Gmail")));
+        } else if (auth.state() == GoogleAuth::State::SignedIn && !std::exchange(searching, true)) {
+            gmailbox.search(query, max, [&](const QList<MailThread> &threads, const QString &problem) {
+                if (!problem.isEmpty())
+                    finish(1, error(problem));
+                else
+                    finish(0, gmail::searchJson(threads));
+            });
+        }
+    };
+    QObject::connect(&auth, &GoogleAuth::stateChanged, &app, go);
+    QObject::connect(&auth, &GoogleAuth::failed, &app, [&](const QString &message) { finish(1, error(message)); });
+    QTimer::singleShot(0, &app, [&] {
+        auth.start();
+        go();
+    });
+    QTimer::singleShot(20000, &app, [&] { finish(1, error(QStringLiteral("Gmail didn't answer within 20 seconds"))); });
+    return app.exec();
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
+    if (argc > 1 && QByteArray(argv[1]) == "search")
+        return searchCommand(argc, argv);
+
     bool stay = false, demo = false;
     for (int i = 1; i < argc; ++i) {
         const QByteArray arg(argv[i]);
@@ -99,7 +173,7 @@ int main(int argc, char *argv[]) {
     demo = demo || look;
     QNetworkAccessManager network;
     Keyring keyring;
-    GoogleAuth auth(config + "/client_secret.json", "https://www.googleapis.com/auth/gmail.modify", &keyring, &network);
+    GoogleAuth auth(config + "/client_secret.json", gmailScope, &keyring, &network);
     GmailMailbox gmailbox(&auth, &network);
     FakeMailbox fake(look ? 0 : 400);
     fake.fillWithSamples(QDateTime::currentDateTime());

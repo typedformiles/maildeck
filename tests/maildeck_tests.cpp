@@ -598,6 +598,68 @@ private slots:
         QVERIFY(auth.problem().contains("/nowhere/client.json"));
     }
 
+    void gmailSearchesThroughTheApi() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("client.json"), R"({"installed": {"client_id": "id-1", "client_secret": "s3"}})"));
+        FakeGoogle google;
+        google.handler = [&](const FakeGoogle::Request &r) -> QPair<int, QByteArray> {
+            const QString path = QString::fromUtf8(r.path);
+            if (path == "/token")
+                return {200, R"({"access_token": "fresh", "expires_in": 3600})"};
+            if (path.contains("/threads?") && path.contains("nothing"))
+                return {200, "{}"};
+            if (path.contains("/threads?"))
+                // Gmail's own order: the older thread first, which the search keeps.
+                return {200, json({{"threads", QJsonArray{QJsonObject{{"id", "old"}}, QJsonObject{{"id", "new"}}}}})};
+            if (path.contains("/threads/old?") || path.contains("/threads/new?")) {
+                const QString id = path.contains("/old?") ? "old" : "new";
+                return {200, json({{"id", id},
+                                   {"messages", QJsonArray{message("\"Harley, Q\" <q@x.example>", "me@w.example",
+                                                                   "Budget " + id, id == "old" ? 1000 : 2000,
+                                                                   "Tom &amp; Jerry&#39;s")}}})};
+            }
+            return {404, R"({"error": {"message": "no such thing"}})"};
+        };
+        QNetworkAccessManager network;
+        MemoryStore store;
+        store.save("id-1", "r1", [](bool) {});
+        GoogleAuth auth(dir.filePath("client.json"), "s", &store, &network, nullptr, {google.url("/auth"), google.url("/token")});
+        GmailMailbox gmailbox(&auth, &network, nullptr, google.url("/gmail/v1/users/me/"));
+        auth.start();
+
+        QList<MailThread> found;
+        QString problem = "unanswered";
+        gmailbox.search("from:harley budget", 5, [&](const QList<MailThread> &threads, const QString &error) {
+            found = threads;
+            problem = error;
+        });
+        QTRY_VERIFY(problem != "unanswered");
+        QVERIFY(problem.isEmpty());
+        QVERIFY(!google.matching("GET", "/gmail/v1/users/me/threads?maxResults=5&q=from%3Aharley%20budget").isEmpty());
+        QCOMPARE(found.size(), 2);
+        QCOMPARE(found[0].id, QString("old"));
+        QCOMPARE(found[1].subject, QString("Budget new"));
+
+        const QJsonArray out = QJsonDocument::fromJson(gmail::searchJson(found)).object().value("threads").toArray();
+        QCOMPARE(out.size(), 2);
+        const QJsonObject first = out[0].toObject();
+        QCOMPARE(first.value("id").toString(), QString("old"));
+        QCOMPARE(first.value("sender").toString(), QString("Harley, Q"));
+        QCOMPARE(first.value("address").toString(), QString("q@x.example"));
+        QCOMPARE(first.value("snippet").toString(), QString("Tom & Jerry's"));
+        QCOMPARE(first.value("received").toString(), QString("1970-01-01T00:00:01Z"));
+
+        // No matches is an empty answer, not an error.
+        problem = "unanswered";
+        gmailbox.search("nothing", 5, [&](const QList<MailThread> &threads, const QString &error) {
+            found = threads;
+            problem = error;
+        });
+        QTRY_VERIFY(problem != "unanswered");
+        QVERIFY(problem.isEmpty());
+        QVERIFY(found.isEmpty());
+    }
+
     void gmailTriagesThroughTheApi() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("client.json"), R"({"installed": {"client_id": "id-1", "client_secret": "s3"}})"));

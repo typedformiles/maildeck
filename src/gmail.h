@@ -43,6 +43,10 @@ ReplyContext replyContext(const QJsonObject &thread, const QString &me);
 // account's own address and name, as it does for mail sent from its web app.
 QByteArray buildReply(const ReplyContext &context, const QString &text);
 
+// What `maildeck search --json` prints: the matching threads, newest first as
+// Gmail ranks them, for other tools (Osearchy) to list.
+QByteArray searchJson(const QList<MailThread> &threads);
+
 // The label a reminder is filed under, which the Apps Script reads back.
 QString remindLabel(const QDateTime &when);
 
@@ -68,6 +72,11 @@ public:
     int restore(const QString &thread) override;
     int releaseHeld() override;
     QUrl webUrl(const QString &thread) const override;
+
+    // Threads matching a Gmail search ("from:ann budget"), at most `max`, in
+    // the order Gmail lists them. Read-only: nothing in the mailbox changes.
+    void search(const QString &query, int max,
+                std::function<void(const QList<MailThread> &threads, const QString &error)> done);
 
     QString account() const override;
     QString setupProblem() const override { return m_auth->problem(); }

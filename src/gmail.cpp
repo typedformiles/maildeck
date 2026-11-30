@@ -214,6 +214,20 @@ QByteArray buildReply(const ReplyContext &context, const QString &text) {
     return message;
 }
 
+QByteArray searchJson(const QList<MailThread> &threads) {
+    QJsonArray list;
+    for (const MailThread &t : threads) {
+        list << QJsonObject{{"id", t.id},
+                            {"sender", t.sender},
+                            {"address", t.address},
+                            {"subject", t.subject},
+                            {"snippet", t.snippet},
+                            {"received", t.received.toUTC().toString(Qt::ISODate)},
+                            {"messages", t.messages}};
+    }
+    return QJsonDocument(QJsonObject{{"threads", list}}).toJson(QJsonDocument::Compact);
+}
+
 QString remindLabel(const QDateTime &when) {
     return when.isValid() ? "Mail Deck/Remind/" + when.toString("yyyy-MM-dd HHmm") : "Mail Deck/Remind/Someday";
 }
@@ -396,6 +410,48 @@ void GmailMailbox::fetch() {
             });
         });
     });
+}
+
+void GmailMailbox::search(const QString &query, int max,
+                          std::function<void(const QList<MailThread> &, const QString &)> done) {
+    const QString q = QString::fromLatin1(QUrl::toPercentEncoding(query));
+    call("GET", QString("threads?maxResults=%1&q=%2").arg(max).arg(q), {},
+         [this, done](const QJsonObject &json, const QString &error) {
+             if (!error.isEmpty()) {
+                 done({}, error);
+                 return;
+             }
+             const QJsonArray listed = json.value("threads").toArray();
+             if (listed.isEmpty()) {
+                 done({}, {});
+                 return;
+             }
+             // Each thread's headers, kept in Gmail's order, gathered before one answer.
+             struct Gathering {
+                 QList<MailThread> threads;
+                 int waiting = 0;
+                 QString error;
+             };
+             auto gathering = std::make_shared<Gathering>();
+             gathering->threads.resize(listed.size());
+             gathering->waiting = int(listed.size());
+             for (int i = 0; i < listed.size(); ++i) {
+                 const QString id = listed[i].toObject().value("id").toString();
+                 call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject", {},
+                      [gathering, done, i](const QJsonObject &thread, const QString &error) {
+                          if (error.isEmpty())
+                              gathering->threads[i] = gmail::threadFromJson(thread);
+                          else
+                              gathering->error = error;
+                          if (--gathering->waiting > 0)
+                              return;
+                          if (!gathering->error.isEmpty())
+                              done({}, gathering->error);
+                          else
+                              done(gathering->threads, {});
+                      });
+             }
+         });
 }
 
 int GmailMailbox::change(std::function<void(std::function<void(const QString &)>)> work) {
