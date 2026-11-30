@@ -48,7 +48,8 @@ ReplyContext replyContext(const QJsonObject &thread, const QString &me);
 QByteArray buildReply(const ReplyContext &context, const QString &text);
 
 // What `maildeck search --json` prints: the matching threads, newest first as
-// Gmail ranks them, for other tools (Osearchy) to list.
+// Gmail ranks them, for other tools (Osearchy) to list. sentFirst marks a
+// thread Gmail's web app may not open by its id (see webUrl).
 QByteArray searchJson(const QList<MailThread> &threads);
 
 // Where a thread opens in Gmail's web app, in `account` when it's known.

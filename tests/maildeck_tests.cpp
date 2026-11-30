@@ -701,6 +701,7 @@ private slots:
         QCOMPARE(first.value("snippet").toString(), QString("Tom & Jerry's"));
         QCOMPARE(first.value("received").toString(), QString("1970-01-01T00:00:01Z"));
         QCOMPARE(first.value("messageId").toString(), QString("<old@mail.x.example>"));
+        QCOMPARE(first.value("sentFirst").toBool(), false);
         QVERIFY(google.matching("GET", "/gmail/v1/users/me/threads/old").last().path.contains("metadataHeaders=Message-ID"));
 
         // No matches is an empty answer, not an error.

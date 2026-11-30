@@ -236,7 +236,8 @@ QByteArray searchJson(const QList<MailThread> &threads) {
                             {"snippet", t.snippet},
                             {"received", t.received.toUTC().toString(Qt::ISODate)},
                             {"messages", t.messages},
-                            {"messageId", t.messageId}};
+                            {"messageId", t.messageId},
+                            {"sentFirst", t.sentFirst}};
     }
     return QJsonDocument(QJsonObject{{"threads", list}}).toJson(QJsonDocument::Compact);
 }
