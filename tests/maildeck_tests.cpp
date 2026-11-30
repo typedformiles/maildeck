@@ -11,11 +11,20 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QJsonArray>
 #include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QUrlQuery>
 #include <QtTest>
 
 #include "backend.h"
 #include "fakemailbox.h"
+#include "gmail.h"
+#include "googleauth.h"
+#include "keyring.h"
 #include "schedule.h"
 #include "theme.h"
 #include "translator.h"
@@ -162,6 +171,79 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
         }
     }
     return found;
+}
+
+
+// A web server on this machine that stands in for Google: it answers every
+// request with `handler` and keeps what it was asked.
+struct FakeGoogle {
+    struct Request {
+        QByteArray method, path, body, authorization;
+    };
+    QTcpServer server;
+    QList<Request> requests;
+    std::function<QPair<int, QByteArray>(const Request &)> handler;
+
+    FakeGoogle() {
+        server.listen(QHostAddress::LocalHost);
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            while (QTcpSocket *socket = server.nextPendingConnection()) {
+                auto buffer = std::make_shared<QByteArray>();
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer] {
+                    *buffer += socket->readAll();
+                    const qsizetype end = buffer->indexOf("\r\n\r\n");
+                    if (end < 0)
+                        return;
+                    const QByteArray head = buffer->left(end);
+                    qsizetype length = 0;
+                    for (const QByteArray &line : head.split('\n'))
+                        if (line.toLower().startsWith("content-length:"))
+                            length = line.mid(15).trimmed().toLongLong();
+                    if (buffer->size() < end + 4 + length)
+                        return;
+                    Request request;
+                    const QList<QByteArray> first = head.left(head.indexOf('\r')).split(' ');
+                    request.method = first.value(0);
+                    request.path = first.value(1);
+                    request.body = buffer->mid(end + 4, length);
+                    for (const QByteArray &line : head.split('\n'))
+                        if (line.toLower().startsWith("authorization:"))
+                            request.authorization = line.mid(14).trimmed();
+                    requests << request;
+                    buffer->clear();
+                    const auto [status, body] = handler(request);
+                    socket->write("HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Type: application/json\r\n"
+                                  "Connection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+    }
+    QUrl url(const QString &path = "/") const {
+        return QUrl(QString("http://127.0.0.1:%1%2").arg(server.serverPort()).arg(path));
+    }
+    QList<Request> matching(const QByteArray &method, const QByteArray &prefix) const {
+        QList<Request> found;
+        for (const Request &r : requests)
+            if (r.method == method && r.path.startsWith(prefix))
+                found << r;
+        return found;
+    }
+};
+
+QJsonObject message(const QString &from, const QString &to, const QString &subject, qint64 when,
+                    const QString &snippet = {}, const QString &cc = {}, const QString &id = {}) {
+    QJsonArray headers{QJsonObject{{"name", "From"}, {"value", from}}, QJsonObject{{"name", "To"}, {"value", to}},
+                       QJsonObject{{"name", "Subject"}, {"value", subject}}};
+    if (!cc.isEmpty())
+        headers << QJsonObject{{"name", "Cc"}, {"value", cc}};
+    if (!id.isEmpty())
+        headers << QJsonObject{{"name", "Message-ID"}, {"value", id}};
+    return {{"snippet", snippet}, {"internalDate", QString::number(when)}, {"payload", QJsonObject{{"headers", headers}}}};
+}
+
+QByteArray json(const QJsonObject &object) {
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 
 } // namespace
@@ -372,6 +454,271 @@ private slots:
         backend.open(0);
         QCOMPARE(opened, QUrl("https://mail.google.com/mail/u/0/#all/" + backend.idAt(0)));
         QCOMPARE(spy.count(), 1);
+    }
+
+    void addressesParseWithQuotesAndCommas() {
+        const auto list = gmail::parseAddresses(R"("Lee, Bo" <bo@y.example>, Ann Ng <ann@x.example>, cy@z.example, junk)");
+        QCOMPARE(list.size(), 3);
+        QCOMPARE(list[0].name, QString("Lee, Bo"));
+        QCOMPARE(list[0].email, QString("bo@y.example"));
+        QCOMPARE(list[1].name, QString("Ann Ng"));
+        QCOMPARE(list[2].email, QString("cy@z.example"));
+        QVERIFY(list[2].name.isEmpty());
+    }
+
+    void snippetsLoseTheirEscapes() {
+        QCOMPARE(gmail::decodeEntities("It&#39;s &quot;fine&quot; &amp; done &#x1F600;"),
+                 QString("It's \"fine\" & done ") + QString::fromUcs4(U"\U0001F600"));
+    }
+
+    void aThreadShowsItsNewestMessage() {
+        const QJsonObject thread{{"id", "abc"},
+                                 {"messages", QJsonArray{message("Ann <ann@x.example>", "me@w.example", "Plans", 1000),
+                                                         message("\"Bo Lee\" <bo@y.example>", "me@w.example", "Re: Plans",
+                                                                 1764500000000, "See you &amp; Ann there")}}};
+        const MailThread t = gmail::threadFromJson(thread);
+        QCOMPARE(t.id, QString("abc"));
+        QCOMPARE(t.subject, QString("Plans"));
+        QCOMPARE(t.sender, QString("Bo Lee"));
+        QCOMPARE(t.address, QString("bo@y.example"));
+        QCOMPARE(t.snippet, QString("See you & Ann there"));
+        QCOMPARE(t.messages, 2);
+        QCOMPARE(t.received, QDateTime::fromMSecsSinceEpoch(1764500000000));
+    }
+
+    void aReplyGoesToEveryoneButMe() {
+        const QJsonObject thread{{"id", "t9"},
+                                 {"messages", QJsonArray{message("Ann <ann@x.example>", "Me <ME@w.example>, bo@y.example",
+                                                                 "Budget", 1, {}, "cy@z.example, ann@x.example",
+                                                                 "<m1@x.example>")}}};
+        const auto context = gmail::replyContext(thread, "me@w.example");
+        QCOMPARE(context.to.size(), 1);
+        QCOMPARE(context.to[0].email, QString("ann@x.example"));
+        QStringList cc;
+        for (const auto &a : context.cc)
+            cc << a.email;
+        QCOMPARE(cc, (QStringList{"bo@y.example", "cy@z.example"}));
+        QCOMPARE(context.references, QString("<m1@x.example>"));
+
+        // When I wrote last, the reply goes to the same people again.
+        const QJsonObject mine{{"id", "t9"},
+                               {"messages", QJsonArray{message("me@w.example", "ann@x.example", "Budget", 1)}}};
+        QCOMPARE(gmail::replyContext(mine, "me@w.example").to[0].email, QString("ann@x.example"));
+    }
+
+    void aReplyIsWellFormedMail() {
+        gmail::ReplyContext context;
+        context.subject = "Café plans";
+        context.messageId = "<m2@x.example>";
+        context.references = "<m1@x.example> <m2@x.example>";
+        context.to = {{"Zoë", "zoe@x.example"}};
+        context.cc = {{"Bo \"B\" Lee", "bo@y.example"}};
+        const QByteArray raw = gmail::buildReply(context, "Thursday works.\nSee you then");
+        QVERIFY(raw.contains("To: =?UTF-8?B?" + QString("Zoë").toUtf8().toBase64() + "?= <zoe@x.example>\r\n"));
+        QVERIFY(raw.contains("Cc: \"Bo \\\"B\\\" Lee\" <bo@y.example>\r\n"));
+        QVERIFY(raw.contains("Subject: =?UTF-8?B?" + QString("Re: Café plans").toUtf8().toBase64() + "?=\r\n"));
+        QVERIFY(raw.contains("In-Reply-To: <m2@x.example>\r\n"));
+        QVERIFY(raw.contains("References: <m1@x.example> <m2@x.example>\r\n"));
+        QVERIFY(!raw.contains("From:"));
+        const QByteArray body = raw.mid(raw.indexOf("\r\n\r\n") + 4);
+        QCOMPARE(QByteArray::fromBase64(body), QByteArray("Thursday works.\r\nSee you then"));
+        // An existing "Re:" isn't doubled.
+        context.subject = "RE: Budget";
+        QVERIFY(gmail::buildReply(context, "ok").contains("Subject: RE: Budget\r\n"));
+    }
+
+    void reminderLabelsCarryTheirTime() {
+        QCOMPARE(gmail::remindLabel(wednesday(16, 30)), QString("Mail Deck/Remind/2026-12-02 1630"));
+        QCOMPARE(gmail::remindLabel({}), QString("Mail Deck/Remind/Someday"));
+    }
+
+    void signingInKeepsTheRefreshTokenInTheStore() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("client.json"), R"({"installed": {"client_id": "id-1", "client_secret": "s3"}})"));
+        FakeGoogle google;
+        google.handler = [](const FakeGoogle::Request &r) -> QPair<int, QByteArray> {
+            const QUrlQuery form(QString::fromUtf8(r.body));
+            if (form.queryItemValue("grant_type") == "authorization_code" && form.queryItemValue("code") == "c0de"
+                && !form.queryItemValue("code_verifier").isEmpty())
+                return {200, R"({"access_token": "a1", "refresh_token": "r1/+x", "expires_in": 3600})"};
+            if (form.queryItemValue("grant_type") == "refresh_token")
+                return {200, R"({"access_token": "a2", "expires_in": 3600})"};
+            return {400, R"({"error": "invalid_request"})"};
+        };
+        QNetworkAccessManager network;
+        MemoryStore store;
+        GoogleAuth auth(dir.filePath("client.json"), "scope-x", &store, &network, nullptr,
+                        {google.url("/auth"), google.url("/token")});
+        QVERIFY(auth.problem().isEmpty());
+        auth.start();
+        QCOMPARE(auth.state(), GoogleAuth::State::SignedOut);
+
+        QUrl opened;
+        auth.setOpener([&](const QUrl &url) { opened = url; });
+        auth.signIn();
+        QCOMPARE(auth.state(), GoogleAuth::State::SigningIn);
+        const QUrlQuery asked(opened.query());
+        QCOMPARE(asked.queryItemValue("client_id"), QString("id-1"));
+        QCOMPARE(asked.queryItemValue("code_challenge_method"), QString("S256"));
+        QCOMPARE(asked.queryItemValue("access_type"), QString("offline"));
+
+        // The browser comes back to the deck with the wrong state, then the right one.
+        const QUrl redirect(asked.queryItemValue("redirect_uri", QUrl::FullyDecoded));
+        QUrl wrong = redirect;
+        wrong.setQuery("state=nope&code=c0de");
+        QNetworkReply *first = network.get(QNetworkRequest(wrong));
+        QTRY_VERIFY(first->isFinished());
+        QCOMPARE(auth.state(), GoogleAuth::State::SigningIn);
+        QUrl right = redirect;
+        right.setQuery("state=" + asked.queryItemValue("state") + "&code=c0de");
+        QNetworkReply *second = network.get(QNetworkRequest(right));
+        QTRY_VERIFY(second->isFinished());
+        QVERIFY(second->readAll().contains("Mail Deck is connected"));
+        QTRY_COMPARE(auth.state(), GoogleAuth::State::SignedIn);
+
+        QString kept;
+        store.load("id-1", [&](const QString &secret) { kept = secret; });
+        QCOMPARE(kept, QString("r1/+x"));
+        QString token;
+        auth.withToken([&](const QString &t, const QString &) { token = t; });
+        QCOMPARE(token, QString("a1"));
+
+        // A refused token is refreshed with the stored refresh token, sent intact.
+        auth.invalidate();
+        auth.withToken([&](const QString &t, const QString &) { token = t; });
+        QTRY_COMPARE(token, QString("a2"));
+        const QUrlQuery refresh(QString::fromUtf8(google.requests.last().body));
+        QCOMPARE(refresh.queryItemValue("refresh_token", QUrl::FullyDecoded), QString("r1/+x"));
+    }
+
+    void aMissingClientFileSaysWhere() {
+        QNetworkAccessManager network;
+        MemoryStore store;
+        GoogleAuth auth("/nowhere/client.json", "s", &store, &network);
+        QVERIFY(auth.problem().contains("/nowhere/client.json"));
+    }
+
+    void gmailTriagesThroughTheApi() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.filePath("client.json"), R"({"installed": {"client_id": "id-1", "client_secret": "s3"}})"));
+        FakeGoogle google;
+        int labelSerial = 0;
+        QHash<QString, QString> labels{{"Mail Deck/Held", "L_held"}};
+        bool expireOnce = true;
+        google.handler = [&](const FakeGoogle::Request &r) -> QPair<int, QByteArray> {
+            const QString path = QString::fromUtf8(r.path);
+            if (path == "/token")
+                return {200, R"({"access_token": "fresh", "expires_in": 3600})"};
+            if (path.endsWith("/profile")) {
+                // The first call finds the access token expired.
+                if (std::exchange(expireOnce, false))
+                    return {401, R"({"error": {"message": "expired"}})"};
+                return {200, R"({"emailAddress": "me@w.example"})"};
+            }
+            if (path.contains("/threads?"))
+                return {200, json({{"threads", QJsonArray{QJsonObject{{"id", "t1"}}, QJsonObject{{"id", "t2"}}}}})};
+            if (path.contains("/threads/t1?") || path.contains("/threads/t2?")) {
+                const QString id = path.contains("t1") ? "t1" : "t2";
+                return {200, json({{"id", id},
+                                   {"messages", QJsonArray{message("Ann <ann@x.example>", "me@w.example", "Hello " + id,
+                                                                   id == "t1" ? 2000 : 1000, "hi", {}, "<" + id + "@x>")}}})};
+            }
+            if (path.endsWith("/labels") && r.method == "GET") {
+                QJsonArray list;
+                for (auto it = labels.cbegin(); it != labels.cend(); ++it)
+                    list << QJsonObject{{"name", it.key()}, {"id", it.value()}};
+                return {200, json({{"labels", list}})};
+            }
+            if (path.endsWith("/labels") && r.method == "POST") {
+                const QString name = QJsonDocument::fromJson(r.body).object().value("name").toString();
+                const QString id = QString("L%1").arg(++labelSerial);
+                labels.insert(name, id);
+                return {200, json({{"id", id}, {"name", name}})};
+            }
+            if (path.endsWith("/labels/L_held"))
+                return {200, R"({"threadsTotal": 3})"};
+            if (path.contains("/threads/gone/"))
+                return {404, R"({"error": {"message": "Requested entity was not found."}})"};
+            if (path.contains("/modify") || path.endsWith("/messages/send") || path.endsWith("/batchModify"))
+                return {200, "{}"};
+            if (path.contains("/messages?"))
+                return {200, labels.contains("released") ? QByteArray("{}") : (labels.insert("released", "x"), QByteArray(R"({"messages": [{"id": "m1"}, {"id": "m2"}]})"))};
+            return {404, R"({"error": {"message": "no such thing"}})"};
+        };
+        QNetworkAccessManager network;
+        MemoryStore store;
+        bool saved = false;
+        store.save("id-1", "r1", [&](bool ok) { saved = ok; });
+        QVERIFY(saved);
+        GoogleAuth auth(dir.filePath("client.json"), "s", &store, &network, nullptr, {google.url("/auth"), google.url("/token")});
+        GmailMailbox gmailbox(&auth, &network, nullptr, google.url("/gmail/v1/users/me/"));
+        auth.start();
+        QCOMPARE(gmailbox.account(), QString("ready"));
+
+        QSignalSpy fetched(&gmailbox, &Mailbox::fetched);
+        QSignalSpy finished(&gmailbox, &Mailbox::finished);
+        gmailbox.fetch();
+        QTRY_COMPARE(fetched.count(), 1);
+        const auto threads = fetched.first().at(0).value<QList<MailThread>>();
+        QCOMPARE(threads.size(), 2);
+        QCOMPARE(threads[0].id, QString("t1"));
+        QCOMPARE(threads[0].subject, QString("Hello t1"));
+        QCOMPARE(fetched.first().at(1).toInt(), 3);
+        // Asked for unread mail in the inbox, with the token refreshed once refused.
+        QVERIFY(!google.matching("GET", "/gmail/v1/users/me/threads?maxResults=50&q=in%3Ainbox%20is%3Aunread").isEmpty());
+        QCOMPARE(google.matching("GET", "/gmail/v1/users/me/threads/t1").last().authorization, QByteArray("Bearer fresh"));
+
+        auto body = [&](const QByteArray &method, const QByteArray &path) {
+            return QJsonDocument::fromJson(google.matching(method, path).last().body).object();
+        };
+        const int archived = gmailbox.archive("t1");
+        QTRY_COMPARE(finished.count(), 1);
+        QCOMPARE(finished.last().at(0).toInt(), archived);
+        QVERIFY(finished.last().at(1).toString().isEmpty());
+        QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t1/modify").value("removeLabelIds").toArray(),
+                 (QJsonArray{"INBOX", "UNREAD"}));
+
+        // To do makes its label, under a parent, the first time.
+        gmailbox.todo("t2");
+        QTRY_COMPARE(finished.count(), 2);
+        QCOMPARE(labels.value("Mail Deck"), QString("L1"));
+        QCOMPARE(labels.value("Mail Deck/To do"), QString("L2"));
+        QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t2/modify").value("addLabelIds").toArray(), QJsonArray{"L2"});
+        QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t2/modify").value("removeLabelIds").toArray(), QJsonArray{"INBOX"});
+
+        gmailbox.remind("t2", wednesday(13));
+        QTRY_COMPARE(finished.count(), 3);
+        QVERIFY(labels.contains("Mail Deck/Remind/2026-12-02 1300"));
+
+        // Undo takes off the deck's labels, but never Held.
+        gmailbox.restore("t2");
+        QTRY_COMPARE(finished.count(), 4);
+        const QJsonObject restored = body("POST", "/gmail/v1/users/me/threads/t2/modify");
+        QCOMPARE(restored.value("addLabelIds").toArray(), (QJsonArray{"INBOX", "UNREAD"}));
+        QVERIFY(restored.value("removeLabelIds").toArray().contains("L2"));
+        QVERIFY(!restored.value("removeLabelIds").toArray().contains("L_held"));
+
+        gmailbox.reply("t1", "Thanks!");
+        QTRY_COMPARE(finished.count(), 5);
+        QVERIFY(finished.last().at(1).toString().isEmpty());
+        const QJsonObject sent = body("POST", "/gmail/v1/users/me/messages/send");
+        QCOMPARE(sent.value("threadId").toString(), QString("t1"));
+        const QByteArray raw = QByteArray::fromBase64(sent.value("raw").toString().toLatin1(), QByteArray::Base64UrlEncoding);
+        QVERIFY(raw.contains("To: \"Ann\" <ann@x.example>\r\n"));
+        QVERIFY(raw.contains("In-Reply-To: <t1@x>\r\n"));
+
+        gmailbox.releaseHeld();
+        QTRY_COMPARE(finished.count(), 6);
+        const QJsonObject released = body("POST", "/gmail/v1/users/me/messages/batchModify");
+        QCOMPARE(released.value("ids").toArray(), (QJsonArray{"m1", "m2"}));
+        QCOMPARE(released.value("removeLabelIds").toArray(), QJsonArray{"L_held"});
+
+        QCOMPARE(gmailbox.webUrl("t1"), QUrl("https://mail.google.com/mail/?authuser=me@w.example#all/t1"));
+
+        // An error from Gmail comes back as the change's error.
+        gmailbox.archive("gone");
+        QTRY_COMPARE(finished.count(), 7);
+        QCOMPARE(finished.last().at(1).toString(), QString("Requested entity was not found."));
     }
 
     void themeFallsBack() {

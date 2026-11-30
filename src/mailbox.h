@@ -45,7 +45,17 @@ public:
 
     virtual QUrl webUrl(const QString &thread) const = 0;
 
+    // Whether the mailbox can be used yet: ready, loading, signedOut, signingIn.
+    virtual QString account() const { return "ready"; }
+    // Why it can't be used at all (no client file), or empty.
+    virtual QString setupProblem() const { return {}; }
+    virtual void signIn() {}
+    virtual void signOut() {}
+
 signals:
+    void accountChanged();
+    // Something about the account went wrong, such as a refused sign-in.
+    void accountFailed(const QString &error);
     void fetched(const QList<MailThread> &threads, int held);
     void fetchFailed(const QString &error);
     void finished(int request, const QString &error);

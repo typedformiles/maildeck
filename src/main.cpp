@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QNetworkAccessManager>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
@@ -17,6 +18,8 @@
 
 #include "backend.h"
 #include "fakemailbox.h"
+#include "gmail.h"
+#include "keyring.h"
 #include "schedule.h"
 #include "theme.h"
 #include "translator.h"
@@ -35,12 +38,14 @@ int usage(FILE *to, int code) {
 } // namespace
 
 int main(int argc, char *argv[]) {
-    bool stay = false;
+    bool stay = false, demo = false;
     for (int i = 1; i < argc; ++i) {
         const QByteArray arg(argv[i]);
         if (arg == "--stay")
             stay = true;
-        else if (arg == "--demo" || arg == "open")
+        else if (arg == "--demo")
+            demo = true;
+        else if (arg == "open")
             continue;
         else if (arg == "--help" || arg == "-h")
             return usage(stdout, 0);
@@ -89,10 +94,21 @@ int main(int argc, char *argv[]) {
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/maildeck";
     const Schedule schedule = Schedule::load(config + "/config.json");
 
-    // Gmail isn't connected yet, so the deck runs on made-up mail for now.
-    FakeMailbox mailbox(look ? 0 : 400);
-    mailbox.fillWithSamples(QDateTime::currentDateTime());
-    Backend backend(&mailbox, schedule, {}, true);
+    // Gmail, unless asked for the made-up mail (which the screenshot harness
+    // always uses, so a look never shows real mail).
+    demo = demo || look;
+    QNetworkAccessManager network;
+    Keyring keyring;
+    GoogleAuth auth(config + "/client_secret.json", "https://www.googleapis.com/auth/gmail.modify", &keyring, &network);
+    GmailMailbox gmailbox(&auth, &network);
+    FakeMailbox fake(look ? 0 : 400);
+    fake.fillWithSamples(QDateTime::currentDateTime());
+    // The look harness can show the sign-in screens too.
+    if (look && qEnvironmentVariableIsSet("MAILDECK_LOOK_ACCOUNT"))
+        fake.setAccount(qEnvironmentVariable("MAILDECK_LOOK_ACCOUNT"));
+    Mailbox *mailbox = demo ? static_cast<Mailbox *>(&fake) : &gmailbox;
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/maildeck/inbox.json";
+    Backend backend(mailbox, schedule, demo ? QString() : cache, demo);
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
@@ -114,7 +130,10 @@ int main(int argc, char *argv[]) {
         if (!window->isVisible())
             server.close();
     });
-    backend.refresh();
+    if (demo)
+        backend.refresh();
+    else
+        auth.start();
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,

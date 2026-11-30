@@ -20,6 +20,12 @@ public:
     void setHeld(const QList<MailThread> &threads);
     // The next change, or fetch, fails with this error.
     void failNext(const QString &error) { m_failNext = error; }
+    // Pretends to be signed out, signing in, and so on, for the screenshots.
+    void setAccount(const QString &account) {
+        m_account = account;
+        emit accountChanged();
+    }
+    QString account() const override { return m_account; }
 
     void fetch() override;
     int archive(const QString &thread) override;
@@ -46,6 +52,7 @@ private:
     int m_next = 0;
     int m_fetches = 0;
     QString m_failNext;
+    QString m_account = "ready";
     QHash<QString, MailThread> m_threads;
     QStringList m_inbox, m_held, m_sent;
     QHash<QString, QStringList> m_labels;

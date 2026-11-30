@@ -27,7 +27,8 @@ ApplicationWindow {
     // What the window is doing: the list, choosing a reminder, writing a
     // reply, or showing the shortcuts. Single-key shortcuts work only in the list.
     property string mode: "list"
-    readonly property bool listing: mode === "list"
+    readonly property bool ready: backend.account === "ready"
+    readonly property bool listing: mode === "list" && ready
     readonly property int current: list.currentIndex
     readonly property bool hasCurrent: current >= 0 && current < backend.count
     readonly property ThreadRow selected: list.currentItem as ThreadRow
@@ -116,7 +117,10 @@ ApplicationWindow {
     onActiveChanged: {
         if (active)
             wasActive = true
-        else if (wasActive && !stay && !(mode === "reply" && replyField.text.trim() !== ""))
+        // Signing in sends you to the browser, and the deck has to be here
+        // to hear Google's answer.
+        else if (wasActive && !stay && backend.account !== "signingIn"
+                 && !(mode === "reply" && replyField.text.trim() !== ""))
             closeDeck()
     }
     onClosing: backend.flush()
@@ -152,7 +156,12 @@ ApplicationWindow {
     Shortcut { sequence: "Z"; enabled: win.listing && backend.canUndo; onActivated: backend.undo() }
     Shortcut { sequences: [StandardKey.Undo]; enabled: win.listing && backend.canUndo; onActivated: backend.undo() }
     Shortcut { sequence: "?"; enabled: win.listing || win.mode === "help"; onActivated: win.mode = win.listing ? "help" : "list" }
-    Shortcut { sequence: "Q"; enabled: win.listing; onActivated: win.closeDeck() }
+    Shortcut { sequence: "Q"; enabled: win.listing || !win.ready; onActivated: win.closeDeck() }
+    Shortcut {
+        sequence: "Return"
+        enabled: backend.account === "signedOut" && backend.setupProblem === ""
+        onActivated: backend.signIn()
+    }
     Shortcut {
         sequence: "Escape"
         onActivated: win.listing ? win.closeDeck() : win.mode = "list"
@@ -205,6 +214,7 @@ ApplicationWindow {
                 }
                 Label {
                     objectName: "status"
+                    opacity: win.ready ? 1 : 0
                     text: {
                         let parts = [qsTr("%n unread", "", backend.count)]
                         if (backend.heldCount > 0)
@@ -452,6 +462,65 @@ ApplicationWindow {
                             Material.roundedScale: theme.radius
                             onClicked: win.mode = "list"
                         }
+                    }
+                }
+            }
+        }
+
+        // Before Gmail is connected: what the deck needs, and the way to give it.
+        Rectangle {
+            objectName: "connectPanel"
+            anchors.fill: parent
+            anchors.topMargin: 88
+            visible: !win.ready
+            color: Qt.alpha(theme.background, theme.opacity)
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 48, 520)
+                spacing: 14
+
+                Label {
+                    text: backend.account === "loading" ? qsTr("Checking your sign-in…")
+                          : backend.account === "signingIn" ? qsTr("Finish in your browser")
+                          : qsTr("Connect Gmail")
+                    color: theme.foreground
+                    font.pixelSize: 26
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+                Label {
+                    visible: backend.account !== "loading"
+                    text: backend.setupProblem !== "" ? backend.setupProblem
+                          : backend.account === "signingIn"
+                            ? qsTr("Google is asking in your browser. Once you allow it, come back here and your mail appears.")
+                            : qsTr("Mail Deck reads your unread mail and files it with labels. Google asks you to allow that in your browser, once.")
+                    color: backend.setupProblem !== "" ? theme.colors.red : Qt.alpha(theme.foreground, 0.7)
+                    font.pixelSize: 16
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+                Button {
+                    id: connectButton
+                    objectName: "connectButton"
+                    visible: backend.setupProblem === "" && (backend.account === "signedOut" || backend.account === "signingIn")
+                    text: backend.account === "signingIn" ? qsTr("Open the browser again") : qsTr("Connect Gmail")
+                    highlighted: backend.account === "signedOut"
+                    flat: backend.account === "signingIn"
+                    focusPolicy: Qt.NoFocus
+                    implicitHeight: 56
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 8
+                    Material.roundedScale: theme.radius
+                    onClicked: backend.signIn()
+                    contentItem: Label {
+                        text: connectButton.text
+                        font: connectButton.font
+                        color: connectButton.highlighted ? theme.accentForeground : theme.foreground
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
                     }
                 }
             }

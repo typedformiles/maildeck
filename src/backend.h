@@ -26,6 +26,9 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(int heldCount READ heldCount NOTIFY heldCountChanged)
     Q_PROPERTY(QDateTime nextBatch READ nextBatch NOTIFY nextBatchChanged)
     Q_PROPERTY(bool demo READ demo CONSTANT)
+    // Whether Gmail can be used: ready, loading, signedOut or signingIn.
+    Q_PROPERTY(QString account READ account NOTIFY accountChanged)
+    Q_PROPERTY(QString setupProblem READ setupProblem CONSTANT)
     // The newest change that can still be undone: its kind (done, todo,
     // remind, reply) and, for a reminder, when it comes back.
     Q_PROPERTY(QString lastAction READ lastAction NOTIFY lastActionChanged)
@@ -51,12 +54,15 @@ public:
     int heldCount() const { return m_held; }
     QDateTime nextBatch() const { return m_nextBatch; }
     bool demo() const { return m_demo; }
+    QString account() const { return m_mailbox->account(); }
+    QString setupProblem() const { return m_mailbox->setupProblem(); }
     QString lastAction() const;
     QDateTime lastWhen() const;
     bool canUndo() const { return !m_undo.isEmpty(); }
     QVariantList remindOptions() const { return m_remindOptions; }
 
     Q_INVOKABLE void refresh();
+    Q_INVOKABLE void signIn() { setProblem({}); m_mailbox->signIn(); }
     Q_INVOKABLE void done(int row);
     Q_INVOKABLE void todo(int row);
     // `option` is a key from remindOptions.
@@ -85,6 +91,7 @@ signals:
     void nextBatchChanged();
     void lastActionChanged();
     void remindOptionsChanged();
+    void accountChanged();
     // A thread went to the browser, so the deck can step aside.
     void opened();
 

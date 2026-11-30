@@ -13,8 +13,9 @@ under a Held label and releases it to the inbox at set times, so mail arrives
 a few times a day rather than all day. The deck shows how much is waiting and
 when the next batch lands, and can release it early.
 
-**Status:** the deck runs on made-up mail (the Demo badge). Connecting it to
-Gmail and the Apps Script are the next steps.
+**Status:** the deck works with Gmail. The Apps Script that releases batches
+and brings reminders back is next; until then, reminded threads wait under
+their label. `maildeck --demo` runs on made-up mail instead.
 
 The deck follows the Omarchy theme live, and is as see-through as the theme
 makes your terminals.
@@ -64,6 +65,27 @@ says otherwise:
   when you open a thread in Gmail. Closing sends any reply still waiting, and
   the app stays running, windowless, until every change has reached Gmail.
 - `maildeck --stay` keeps it open.
+
+## Connecting Gmail
+
+The deck signs in with a Google Cloud "Desktop app" OAuth client of your own.
+Download its JSON to `~/.config/maildeck/client_secret.json`, with the Gmail
+API enabled on the project. The first time the deck opens it offers Connect
+Gmail: Google asks in the browser, answers on a port on this machine, and the
+refresh token is kept in the desktop keyring (`secret-tool`). It asks for
+`gmail.modify`: read, label, archive and send, never delete.
+
+What each action does in Gmail:
+
+| Action  | In Gmail                                                     |
+| ------- | ------------------------------------------------------------ |
+| Done    | Archived and marked read                                     |
+| To do   | Labelled `Mail Deck/To do`, out of the inbox, left unread    |
+| Remind  | Labelled `Mail Deck/Remind/<date time>`, out of the inbox    |
+| Reply   | Sent to everyone on the thread, in the thread, then archived |
+| Undo    | Back in the inbox, unread, without the deck's labels         |
+
+A reply is plain text, without your Gmail signature or the quoted message.
 
 ## Build and install
 

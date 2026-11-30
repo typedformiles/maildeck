@@ -18,6 +18,12 @@ Backend::Backend(Mailbox *mailbox, const Schedule &schedule, const QString &cach
         setProblem(tr("Couldn't check Gmail: %1").arg(error));
     });
     connect(m_mailbox, &Mailbox::finished, this, &Backend::onFinished);
+    connect(m_mailbox, &Mailbox::accountFailed, this, &Backend::setProblem);
+    connect(m_mailbox, &Mailbox::accountChanged, this, [this] {
+        emit accountChanged();
+        if (account() == "ready")
+            refresh();
+    });
     loadCache();
     m_nextBatch = m_schedule.next(m_clock());
     updateRemindOptions();
@@ -72,6 +78,9 @@ QString Backend::idAt(int row) const {
 }
 
 void Backend::refresh() {
+    // Nothing to ask until Gmail is signed in; the account change asks then.
+    if (account() != "ready")
+        return;
     setLoading(true);
     m_nextBatch = m_schedule.next(m_clock());
     emit nextBatchChanged();

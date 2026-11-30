@@ -1,0 +1,535 @@
+#include "gmail.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QNetworkReply>
+#include <QRegularExpression>
+#include <QUrlQuery>
+#include <memory>
+
+namespace gmail {
+
+namespace {
+
+QString header(const QJsonObject &message, const QString &name) {
+    for (const QJsonValue &value : message.value("payload").toObject().value("headers").toArray()) {
+        const QJsonObject h = value.toObject();
+        if (h.value("name").toString().compare(name, Qt::CaseInsensitive) == 0)
+            return h.value("value").toString();
+    }
+    return {};
+}
+
+bool isAscii(const QString &text) {
+    for (const QChar c : text)
+        if (c.unicode() > 126 || (c.unicode() < 32 && c != '\t'))
+            return false;
+    return true;
+}
+
+// A header word in UTF-8, as RFC 2047 has it, when plain ASCII won't do.
+QByteArray encodeWord(const QString &text) {
+    if (isAscii(text))
+        return text.toUtf8();
+    return "=?UTF-8?B?" + text.toUtf8().toBase64() + "?=";
+}
+
+QByteArray encodeAddresses(const QList<Address> &addresses) {
+    QByteArrayList parts;
+    for (const Address &a : addresses) {
+        if (a.name.isEmpty()) {
+            parts << a.email.toUtf8();
+        } else if (isAscii(a.name)) {
+            QString name = a.name;
+            name.replace('\\', "\\\\").replace('"', "\\\"");
+            parts << "\"" + name.toUtf8() + "\" <" + a.email.toUtf8() + ">";
+        } else {
+            parts << encodeWord(a.name) + " <" + a.email.toUtf8() + ">";
+        }
+    }
+    return parts.join(", ");
+}
+
+bool sameEmail(const QString &a, const QString &b) {
+    return a.trimmed().compare(b.trimmed(), Qt::CaseInsensitive) == 0;
+}
+
+} // namespace
+
+QList<Address> parseAddresses(const QString &header) {
+    // Split on commas outside quotes and angle brackets.
+    QStringList pieces;
+    QString piece;
+    bool quoted = false;
+    int angle = 0;
+    for (int i = 0; i < header.size(); ++i) {
+        const QChar c = header[i];
+        if (c == '\\' && quoted && i + 1 < header.size()) {
+            piece += c;
+            piece += header[++i];
+            continue;
+        }
+        if (c == '"')
+            quoted = !quoted;
+        else if (c == '<' && !quoted)
+            ++angle;
+        else if (c == '>' && !quoted && angle > 0)
+            --angle;
+        if (c == ',' && !quoted && angle == 0) {
+            pieces << piece;
+            piece.clear();
+        } else {
+            piece += c;
+        }
+    }
+    pieces << piece;
+
+    QList<Address> addresses;
+    static const QRegularExpression bracketed("^(.*)<([^<>]+)>\\s*$");
+    for (const QString &raw : std::as_const(pieces)) {
+        const QString text = raw.trimmed();
+        if (text.isEmpty())
+            continue;
+        Address address;
+        if (const auto match = bracketed.match(text); match.hasMatch()) {
+            address.email = match.captured(2).trimmed();
+            QString name = match.captured(1).trimmed();
+            if (name.size() >= 2 && name.startsWith('"') && name.endsWith('"'))
+                name = name.mid(1, name.size() - 2).replace("\\\"", "\"").replace("\\\\", "\\");
+            address.name = name;
+        } else {
+            address.email = text;
+        }
+        if (address.email.contains('@'))
+            addresses << address;
+    }
+    return addresses;
+}
+
+QString formatAddress(const Address &address) {
+    return address.name.isEmpty() ? address.email : address.name + " <" + address.email + ">";
+}
+
+QString decodeEntities(QString text) {
+    static const QRegularExpression numeric("&#(x?)([0-9a-fA-F]+);");
+    QString out;
+    qsizetype last = 0;
+    for (auto it = numeric.globalMatch(text); it.hasNext();) {
+        const auto match = it.next();
+        out += text.mid(last, match.capturedStart() - last);
+        bool ok = false;
+        const uint code = match.captured(2).toUInt(&ok, match.captured(1).isEmpty() ? 10 : 16);
+        out += ok ? QString::fromUcs4(reinterpret_cast<const char32_t *>(&code), 1) : match.captured();
+        last = match.capturedEnd();
+    }
+    out += text.mid(last);
+    out.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&");
+    return out;
+}
+
+MailThread threadFromJson(const QJsonObject &thread) {
+    const QJsonArray messages = thread.value("messages").toArray();
+    MailThread t;
+    t.id = thread.value("id").toString();
+    t.messages = std::max<int>(1, int(messages.size()));
+    if (messages.isEmpty())
+        return t;
+    const QJsonObject first = messages.first().toObject(), newest = messages.last().toObject();
+    t.subject = header(first, "Subject").trimmed();
+    const QList<Address> from = parseAddresses(header(newest, "From"));
+    if (!from.isEmpty()) {
+        t.sender = from.first().name;
+        t.address = from.first().email;
+    }
+    t.snippet = decodeEntities(newest.value("snippet").toString());
+    t.received = QDateTime::fromMSecsSinceEpoch(newest.value("internalDate").toString().toLongLong());
+    return t;
+}
+
+ReplyContext replyContext(const QJsonObject &thread, const QString &me) {
+    ReplyContext context;
+    context.threadId = thread.value("id").toString();
+    const QJsonArray messages = thread.value("messages").toArray();
+    if (messages.isEmpty())
+        return context;
+    const QJsonObject newest = messages.last().toObject();
+    context.subject = header(newest, "Subject").trimmed();
+    context.messageId = header(newest, "Message-ID").trimmed();
+    context.references = (header(newest, "References").trimmed() + " " + context.messageId).trimmed();
+
+    const QList<Address> from = parseAddresses(header(newest, "From"));
+    const QList<Address> to = parseAddresses(header(newest, "To"));
+    const QList<Address> cc = parseAddresses(header(newest, "Cc"));
+    const bool mine = !from.isEmpty() && sameEmail(from.first().email, me);
+    if (mine) {
+        context.to = to;
+        context.cc = cc;
+        return context;
+    }
+    const QList<Address> replyTo = parseAddresses(header(newest, "Reply-To"));
+    context.to = replyTo.isEmpty() ? from : replyTo;
+    auto listed = [&](const QString &email) {
+        if (sameEmail(email, me))
+            return true;
+        for (const Address &a : std::as_const(context.to))
+            if (sameEmail(a.email, email))
+                return true;
+        for (const Address &a : std::as_const(context.cc))
+            if (sameEmail(a.email, email))
+                return true;
+        return false;
+    };
+    for (const Address &a : to + cc)
+        if (!listed(a.email))
+            context.cc << a;
+    return context;
+}
+
+QByteArray buildReply(const ReplyContext &context, const QString &text) {
+    QString subject = context.subject;
+    static const QRegularExpression already("^\\s*re\\s*:", QRegularExpression::CaseInsensitiveOption);
+    if (!already.match(subject).hasMatch())
+        subject = "Re: " + subject;
+
+    QString body = text;
+    body.replace("\r\n", "\n").replace('\n', "\r\n");
+    const QByteArray encoded = body.toUtf8().toBase64();
+    QByteArrayList lines;
+    for (qsizetype i = 0; i < encoded.size(); i += 76)
+        lines << encoded.mid(i, 76);
+
+    QByteArray message;
+    message += "To: " + encodeAddresses(context.to) + "\r\n";
+    if (!context.cc.isEmpty())
+        message += "Cc: " + encodeAddresses(context.cc) + "\r\n";
+    message += "Subject: " + encodeWord(subject) + "\r\n";
+    if (!context.messageId.isEmpty()) {
+        message += "In-Reply-To: " + context.messageId.toUtf8() + "\r\n";
+        message += "References: " + context.references.toUtf8() + "\r\n";
+    }
+    message += "MIME-Version: 1.0\r\n";
+    message += "Content-Type: text/plain; charset=\"UTF-8\"\r\n";
+    message += "Content-Transfer-Encoding: base64\r\n\r\n";
+    message += lines.join("\r\n") + "\r\n";
+    return message;
+}
+
+QString remindLabel(const QDateTime &when) {
+    return when.isValid() ? "Mail Deck/Remind/" + when.toString("yyyy-MM-dd HHmm") : "Mail Deck/Remind/Someday";
+}
+
+} // namespace gmail
+
+GmailMailbox::GmailMailbox(GoogleAuth *auth, QNetworkAccessManager *network, QObject *parent, const QUrl &api)
+    : Mailbox(parent), m_auth(auth), m_network(network), m_api(api) {
+    connect(m_auth, &GoogleAuth::stateChanged, this, &Mailbox::accountChanged);
+    connect(m_auth, &GoogleAuth::failed, this, &Mailbox::accountFailed);
+}
+
+QString GmailMailbox::account() const {
+    switch (m_auth->state()) {
+    case GoogleAuth::State::Loading: return "loading";
+    case GoogleAuth::State::SignedOut: return "signedOut";
+    case GoogleAuth::State::SigningIn: return "signingIn";
+    case GoogleAuth::State::SignedIn: return "ready";
+    }
+    return "loading";
+}
+
+void GmailMailbox::call(const QByteArray &method, const QString &path, const QJsonObject &body, Reply done,
+                        bool retried) {
+    m_auth->withToken([=, this](const QString &token, const QString &error) {
+        if (!error.isEmpty()) {
+            done({}, error);
+            return;
+        }
+        QNetworkRequest request(m_api.resolved(QUrl(path)));
+        request.setRawHeader("Authorization", "Bearer " + token.toUtf8());
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        const QByteArray data = body.isEmpty() ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact);
+        QNetworkReply *reply = m_network->sendCustomRequest(request, method, data);
+        connect(reply, &QNetworkReply::finished, this, [=, this] {
+            reply->deleteLater();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QJsonObject json = QJsonDocument::fromJson(reply->readAll()).object();
+            if (status == 401 && !retried) {
+                m_auth->invalidate();
+                call(method, path, body, done, true);
+                return;
+            }
+            if (reply->error() != QNetworkReply::NoError) {
+                const QString message = json.value("error").toObject().value("message").toString();
+                done(json, message.isEmpty() ? reply->errorString() : message);
+                return;
+            }
+            done(json, {});
+        });
+    });
+}
+
+void GmailMailbox::withProfile(std::function<void(const QString &)> done) {
+    if (!m_email.isEmpty()) {
+        done({});
+        return;
+    }
+    call("GET", "profile", {}, [this, done](const QJsonObject &json, const QString &error) {
+        m_email = json.value("emailAddress").toString();
+        done(error);
+    });
+}
+
+void GmailMailbox::withLabels(std::function<void(const QString &)> done) {
+    if (m_labelsLoaded) {
+        done({});
+        return;
+    }
+    call("GET", "labels", {}, [this, done](const QJsonObject &json, const QString &error) {
+        if (error.isEmpty()) {
+            m_labels.clear();
+            for (const QJsonValue &value : json.value("labels").toArray())
+                m_labels.insert(value.toObject().value("name").toString(), value.toObject().value("id").toString());
+            m_labelsLoaded = true;
+        }
+        done(error);
+    });
+}
+
+void GmailMailbox::ensureLabel(const QString &name, std::function<void(const QString &, const QString &)> done) {
+    withLabels([=, this](const QString &error) {
+        if (!error.isEmpty()) {
+            done({}, error);
+            return;
+        }
+        if (m_labels.contains(name)) {
+            done(m_labels.value(name), {});
+            return;
+        }
+        // Gmail shows "A/B" under "A" only when "A" exists, so the parents come first.
+        const qsizetype slash = name.lastIndexOf('/');
+        auto create = [=, this] {
+            const QJsonObject label{{"name", name}, {"labelListVisibility", "labelShow"}, {"messageListVisibility", "show"}};
+            call("POST", "labels", label, [=, this](const QJsonObject &json, const QString &error) {
+                if (error.isEmpty()) {
+                    m_labels.insert(name, json.value("id").toString());
+                    done(json.value("id").toString(), {});
+                    return;
+                }
+                // Made meanwhile, by another change or in Gmail: look again.
+                m_labelsLoaded = false;
+                withLabels([=, this](const QString &again) {
+                    if (again.isEmpty() && m_labels.contains(name))
+                        done(m_labels.value(name), {});
+                    else
+                        done({}, error);
+                });
+            });
+        };
+        if (slash < 0) {
+            create();
+            return;
+        }
+        ensureLabel(name.left(slash), [=](const QString &, const QString &parentError) {
+            if (!parentError.isEmpty())
+                done({}, parentError);
+            else
+                create();
+        });
+    });
+}
+
+void GmailMailbox::fetch() {
+    withProfile([this](const QString &error) {
+        if (!error.isEmpty()) {
+            emit fetchFailed(error);
+            return;
+        }
+        const QString query = QString::fromLatin1(QUrl::toPercentEncoding("in:inbox is:unread"));
+        call("GET", "threads?maxResults=50&q=" + query, {}, [this](const QJsonObject &json, const QString &error) {
+            if (!error.isEmpty()) {
+                emit fetchFailed(error);
+                return;
+            }
+            const QJsonArray listed = json.value("threads").toArray();
+            // Every thread's headers, and the Held count, gathered before one answer.
+            struct Gathering {
+                QList<MailThread> threads;
+                int held = 0;
+                int waiting = 0;
+                QString error;
+            };
+            auto gathering = std::make_shared<Gathering>();
+            gathering->waiting = int(listed.size()) + 1;
+            auto one = [this, gathering] {
+                if (--gathering->waiting > 0)
+                    return;
+                if (!gathering->error.isEmpty()) {
+                    emit fetchFailed(gathering->error);
+                    return;
+                }
+                std::sort(gathering->threads.begin(), gathering->threads.end(),
+                          [](const MailThread &a, const MailThread &b) { return a.received > b.received; });
+                emit fetched(gathering->threads, gathering->held);
+            };
+            for (const QJsonValue &value : listed) {
+                const QString id = value.toObject().value("id").toString();
+                call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject", {},
+                     [gathering, one](const QJsonObject &thread, const QString &error) {
+                         if (error.isEmpty())
+                             gathering->threads << gmail::threadFromJson(thread);
+                         else
+                             gathering->error = error;
+                         one();
+                     });
+            }
+            // A fresh look at the labels each time, so Held made by the Apps Script is found.
+            m_labelsLoaded = false;
+            withLabels([this, gathering, one](const QString &error) {
+                const QString held = m_labels.value(gmail::heldLabel);
+                if (!error.isEmpty() || held.isEmpty()) {
+                    one();
+                    return;
+                }
+                call("GET", "labels/" + held, {}, [gathering, one](const QJsonObject &label, const QString &) {
+                    gathering->held = label.value("threadsTotal").toInt();
+                    one();
+                });
+            });
+        });
+    });
+}
+
+int GmailMailbox::change(std::function<void(std::function<void(const QString &)>)> work) {
+    const int request = ++m_next;
+    work([this, request](const QString &error) { emit finished(request, error); });
+    return request;
+}
+
+void GmailMailbox::modify(const QString &thread, const QStringList &add, const QStringList &remove,
+                          std::function<void(const QString &)> finish) {
+    call("POST", "threads/" + thread + "/modify",
+         {{"addLabelIds", QJsonArray::fromStringList(add)}, {"removeLabelIds", QJsonArray::fromStringList(remove)}},
+         [finish](const QJsonObject &, const QString &error) { finish(error); });
+}
+
+int GmailMailbox::archive(const QString &thread) {
+    return change([=, this](auto finish) { modify(thread, {}, {"INBOX", "UNREAD"}, finish); });
+}
+
+int GmailMailbox::todo(const QString &thread) {
+    // Left unread, like a reminder, so it reads as new when it comes back.
+    return change([=, this](auto finish) {
+        ensureLabel(gmail::todoLabel, [=, this](const QString &id, const QString &error) {
+            if (!error.isEmpty())
+                finish(error);
+            else
+                modify(thread, {id}, {"INBOX"}, finish);
+        });
+    });
+}
+
+int GmailMailbox::remind(const QString &thread, const QDateTime &when) {
+    return change([=, this](auto finish) {
+        ensureLabel(gmail::remindLabel(when), [=, this](const QString &id, const QString &error) {
+            if (!error.isEmpty())
+                finish(error);
+            else
+                modify(thread, {id}, {"INBOX"}, finish);
+        });
+    });
+}
+
+int GmailMailbox::reply(const QString &thread, const QString &text) {
+    return change([=, this](auto finish) {
+        withProfile([=, this](const QString &error) {
+            if (!error.isEmpty()) {
+                finish(error);
+                return;
+            }
+            const QString headers = "&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc"
+                                    "&metadataHeaders=Reply-To&metadataHeaders=Subject"
+                                    "&metadataHeaders=Message-ID&metadataHeaders=References";
+            call("GET", "threads/" + thread + "?format=metadata" + headers, {},
+                 [=, this](const QJsonObject &json, const QString &error) {
+                     if (!error.isEmpty()) {
+                         finish(error);
+                         return;
+                     }
+                     const gmail::ReplyContext context = gmail::replyContext(json, m_email);
+                     if (context.to.isEmpty()) {
+                         finish(tr("Couldn't tell who to reply to"));
+                         return;
+                     }
+                     const QByteArray raw = gmail::buildReply(context, text).toBase64(
+                         QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+                     call("POST", "messages/send", {{"raw", QString::fromLatin1(raw)}, {"threadId", thread}},
+                          [=, this](const QJsonObject &, const QString &error) {
+                              if (!error.isEmpty())
+                                  finish(error);
+                              else
+                                  modify(thread, {}, {"INBOX", "UNREAD"}, finish);
+                          });
+                 });
+        });
+    });
+}
+
+int GmailMailbox::restore(const QString &thread) {
+    return change([=, this](auto finish) {
+        withLabels([=, this](const QString &error) {
+            if (!error.isEmpty()) {
+                finish(error);
+                return;
+            }
+            // Off with whichever of the deck's labels it was given, but Held,
+            // which belongs to the batching.
+            QStringList remove;
+            for (auto it = m_labels.cbegin(); it != m_labels.cend(); ++it)
+                if (it.key().startsWith(gmail::root + "/") && it.key() != gmail::heldLabel)
+                    remove << it.value();
+            modify(thread, {"INBOX", "UNREAD"}, remove, finish);
+        });
+    });
+}
+
+int GmailMailbox::releaseHeld() {
+    return change([=, this](auto finish) {
+        m_labelsLoaded = false;
+        withLabels([=, this](const QString &error) {
+            const QString held = m_labels.value(gmail::heldLabel);
+            if (!error.isEmpty() || held.isEmpty())
+                finish(error);
+            else
+                releasePage(held, finish);
+        });
+    });
+}
+
+// Held's messages back to the inbox, a page at a time, until none are left.
+void GmailMailbox::releasePage(const QString &held, std::function<void(const QString &)> finish) {
+    call("GET", "messages?maxResults=500&labelIds=" + held, {}, [=, this](const QJsonObject &json, const QString &error) {
+        const QJsonArray messages = json.value("messages").toArray();
+        if (!error.isEmpty() || messages.isEmpty()) {
+            finish(error);
+            return;
+        }
+        QJsonArray ids;
+        for (const QJsonValue &value : messages)
+            ids << value.toObject().value("id");
+        call("POST", "messages/batchModify",
+             {{"ids", ids}, {"addLabelIds", QJsonArray{"INBOX"}}, {"removeLabelIds", QJsonArray{held}}},
+             [=, this](const QJsonObject &, const QString &error) {
+                 if (!error.isEmpty())
+                     finish(error);
+                 else
+                     releasePage(held, finish);
+             });
+    });
+}
+
+QUrl GmailMailbox::webUrl(const QString &thread) const {
+    QUrl url("https://mail.google.com/mail/");
+    if (!m_email.isEmpty())
+        url.setQuery("authuser=" + m_email);
+    url.setFragment("all/" + thread);
+    return url;
+}
