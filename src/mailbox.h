@@ -18,6 +18,8 @@ struct MailThread {
     // The newest message's Message-ID header, when it was asked for. Gmail's
     // web app can't open every API thread id, but finds any message by this.
     QString messageId = {};
+    // The thread began with a message from this account (Gmail's SENT label).
+    bool sentFirst = false;
 };
 
 // Where the mail lives. Gmail in use, a fake in the tests and the demo. Every
@@ -46,7 +48,8 @@ public:
     // Moves everything in Held to the inbox now, ahead of the next batch.
     virtual int releaseHeld() = 0;
 
-    virtual QUrl webUrl(const QString &thread) const = 0;
+    // Where the thread opens in the mailbox's own web app.
+    virtual QUrl webUrl(const MailThread &thread) const = 0;
 
     // Whether the mailbox can be used yet: ready, loading, signedOut, signingIn.
     virtual QString account() const { return "ready"; }

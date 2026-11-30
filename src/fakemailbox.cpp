@@ -133,8 +133,8 @@ int FakeMailbox::releaseHeld() {
     });
 }
 
-QUrl FakeMailbox::webUrl(const QString &thread) const {
-    return QUrl("https://mail.google.com/mail/u/0/#all/" + thread);
+QUrl FakeMailbox::webUrl(const MailThread &thread) const {
+    return QUrl("https://mail.google.com/mail/u/0/#all/" + thread.id);
 }
 
 QStringList FakeMailbox::inbox() const {

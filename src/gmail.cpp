@@ -127,6 +127,16 @@ QString decodeEntities(QString text) {
     return out;
 }
 
+bool hasUnread(const QJsonObject &thread) {
+    for (const QJsonValue &message : thread.value("messages").toArray()) {
+        const QJsonArray labels = message.toObject().value("labelIds").toArray();
+        if (labels.contains(QJsonValue("UNREAD")) && !labels.contains(QJsonValue("TRASH")) &&
+            !labels.contains(QJsonValue("SPAM")))
+            return true;
+    }
+    return false;
+}
+
 MailThread threadFromJson(const QJsonObject &thread) {
     const QJsonArray messages = thread.value("messages").toArray();
     MailThread t;
@@ -143,6 +153,7 @@ MailThread threadFromJson(const QJsonObject &thread) {
     }
     t.snippet = decodeEntities(newest.value("snippet").toString());
     t.messageId = header(newest, "Message-ID").trimmed();
+    t.sentFirst = first.value("labelIds").toArray().contains(QJsonValue("SENT"));
     t.received = QDateTime::fromMSecsSinceEpoch(newest.value("internalDate").toString().toLongLong());
     return t;
 }
@@ -359,8 +370,10 @@ void GmailMailbox::fetch() {
             emit fetchFailed(error);
             return;
         }
-        const QString query = QString::fromLatin1(QUrl::toPercentEncoding("in:inbox is:unread"));
-        call("GET", "threads?maxResults=50&q=" + query, {}, [this](const QJsonObject &json, const QString &error) {
+        // By label, not by search ("in:inbox is:unread"): Gmail's search index
+        // lags behind, so a thread read moments ago could still come back.
+        call("GET", "threads?maxResults=50&labelIds=INBOX&labelIds=UNREAD", {},
+             [this](const QJsonObject &json, const QString &error) {
             if (!error.isEmpty()) {
                 emit fetchFailed(error);
                 return;
@@ -388,11 +401,13 @@ void GmailMailbox::fetch() {
             };
             for (const QJsonValue &value : listed) {
                 const QString id = value.toObject().value("id").toString();
-                call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject", {},
+                call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
+                                           "&metadataHeaders=Message-ID", {},
                      [gathering, one](const QJsonObject &thread, const QString &error) {
-                         if (error.isEmpty())
-                             gathering->threads << gmail::threadFromJson(thread);
-                         else
+                         if (error.isEmpty()) {
+                             if (gmail::hasUnread(thread))
+                                 gathering->threads << gmail::threadFromJson(thread);
+                         } else
                              gathering->error = error;
                          one();
                      });
@@ -585,10 +600,30 @@ void GmailMailbox::releasePage(const QString &held, std::function<void(const QSt
     });
 }
 
-QUrl GmailMailbox::webUrl(const QString &thread) const {
-    QUrl url("https://mail.google.com/mail/");
-    if (!m_email.isEmpty())
-        url.setQuery("authuser=" + m_email);
-    url.setFragment("all/" + thread);
+QUrl gmail::webUrl(const MailThread &thread, const QString &account) {
+    // ?authuser picks the account however many the browser profile holds.
+    QUrl url("https://mail.google.com/mail/u/");
+    if (!account.isEmpty())
+        url.setQuery("authuser=" + QString::fromUtf8(QUrl::toPercentEncoding(account, "@")));
+    // Gmail's web app can't load some threads that began with a message from
+    // this account by their API id: it turns them into a "thread-a:r-…" link
+    // and says "The conversation that you requested could not be loaded".
+    // Those open as a search for the newest message's Message-ID instead,
+    // which always finds it, as a one-result list. Quoted, or Gmail splits the
+    // id at "+".
+    QString messageId = thread.messageId.trimmed();
+    if (messageId.startsWith('<') && messageId.endsWith('>'))
+        messageId = messageId.mid(1, messageId.size() - 2);
+    static const QRegularExpression plain(R"(^[^\s<>"]+@[^\s<>"]+$)");
+    if (thread.sentFirst && plain.match(messageId).hasMatch()) {
+        url.setFragment("search/" + QString::fromUtf8(QUrl::toPercentEncoding("rfc822msgid:\"" + messageId + "\"")),
+                        QUrl::StrictMode);
+        return url;
+    }
+    url.setFragment("all/" + thread.id);
     return url;
+}
+
+QUrl GmailMailbox::webUrl(const MailThread &thread) const {
+    return gmail::webUrl(thread, m_email);
 }

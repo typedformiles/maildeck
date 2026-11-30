@@ -21,6 +21,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "browser.h"
 #include "fakemailbox.h"
 #include "gmail.h"
 #include "googleauth.h"
@@ -598,6 +599,54 @@ private slots:
         QVERIFY(auth.problem().contains("/nowhere/client.json"));
     }
 
+    // Most threads open by id. One that began with a message from this
+    // account opens as a search for its newest message instead.
+    void gmailWebLinksOpenEveryThread() {
+        MailThread t;
+        t.id = "1a090498ebfe2fcb";
+        t.messageId = "<CAB+x.y@mail.gmail.com>";
+        QCOMPARE(gmail::webUrl(t, "me@w.example").toString(QUrl::FullyEncoded),
+                 QString("https://mail.google.com/mail/u/?authuser=me@w.example#all/1a090498ebfe2fcb"));
+        t.sentFirst = true;
+        QCOMPARE(gmail::webUrl(t, "me@w.example").toString(QUrl::FullyEncoded),
+                 QString("https://mail.google.com/mail/u/?authuser=me@w.example"
+                         "#search/rfc822msgid%3A%22CAB%2Bx.y%40mail.gmail.com%22"));
+        // Without a usable Message-ID, the thread link is all there is.
+        t.messageId = "";
+        QVERIFY(gmail::webUrl(t, "me@w.example").toString().endsWith("#all/1a090498ebfe2fcb"));
+        t.messageId = "<has space@x>";
+        QVERIFY(gmail::webUrl(t, "me@w.example").toString().endsWith("#all/1a090498ebfe2fcb"));
+        QCOMPARE(gmail::webUrl(t, "").toString(QUrl::FullyEncoded),
+                 QString("https://mail.google.com/mail/u/#all/1a090498ebfe2fcb"));
+
+        // threads.get marks a thread you started by its first message's labels.
+        const auto thread = [](const QString &firstLabel) {
+            return QJsonObject{{"id", "x"},
+                               {"messages", QJsonArray{QJsonObject{{"labelIds", QJsonArray{firstLabel}}},
+                                                       QJsonObject{{"labelIds", QJsonArray{"INBOX"}}}}}};
+        };
+        QVERIFY(gmail::threadFromJson(thread("SENT")).sentFirst);
+        QVERIFY(!gmail::threadFromJson(thread("INBOX")).sentFirst);
+    }
+
+    // Gmail opens in the Chrome profile signed in to the account, matched
+    // without regard to case, and nowhere in particular when none is.
+    void browserFindsTheChromeProfileForAnAccount() {
+        QTemporaryDir dir;
+        const QString state = dir.filePath("Local State");
+        QFile file(state);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"profile":{"info_cache":{
+            "Default":{"user_name":"me@home.example"},
+            "Profile 1":{"user_name":"Me@Work.example"}}}})");
+        file.close();
+        QCOMPARE(browser::chromeProfileFor("me@work.example", state), QString("Profile 1"));
+        QCOMPARE(browser::chromeProfileFor("me@home.example", state), QString("Default"));
+        QCOMPARE(browser::chromeProfileFor("other@x.example", state), QString());
+        QCOMPARE(browser::chromeProfileFor("", state), QString());
+        QCOMPARE(browser::chromeProfileFor("me@home.example", dir.filePath("missing")), QString());
+    }
+
     void gmailSearchesThroughTheApi() {
         QTemporaryDir dir;
         QVERIFY(write(dir.filePath("client.json"), R"({"installed": {"client_id": "id-1", "client_secret": "s3"}})"));
@@ -680,12 +729,22 @@ private slots:
                 return {200, R"({"emailAddress": "me@w.example"})"};
             }
             if (path.contains("/threads?"))
-                return {200, json({{"threads", QJsonArray{QJsonObject{{"id", "t1"}}, QJsonObject{{"id", "t2"}}}}})};
+                return {200, json({{"threads", QJsonArray{QJsonObject{{"id", "t1"}}, QJsonObject{{"id", "t2"}},
+                                                          QJsonObject{{"id", "t3"}}}}})};
             if (path.contains("/threads/t1?") || path.contains("/threads/t2?")) {
                 const QString id = path.contains("t1") ? "t1" : "t2";
-                return {200, json({{"id", id},
-                                   {"messages", QJsonArray{message("Ann <ann@x.example>", "me@w.example", "Hello " + id,
-                                                                   id == "t1" ? 2000 : 1000, "hi", {}, "<" + id + "@x>")}}})};
+                QJsonObject one = message("Ann <ann@x.example>", "me@w.example", "Hello " + id,
+                                          id == "t1" ? 2000 : 1000, "hi", {}, "<" + id + "@x>");
+                one["labelIds"] = QJsonArray{"INBOX", "UNREAD"};
+                return {200, json({{"id", id}, {"messages", QJsonArray{one}}})};
+            }
+            // Listed as unread, but its only unread message is in the bin.
+            if (path.contains("/threads/t3?")) {
+                QJsonObject read = message("Bo <bo@x.example>", "me@w.example", "Read", 3000, "hi", {}, "<t3a@x>");
+                read["labelIds"] = QJsonArray{"INBOX"};
+                QJsonObject binned = message("Bo <bo@x.example>", "me@w.example", "Read", 4000, "hi", {}, "<t3b@x>");
+                binned["labelIds"] = QJsonArray{"TRASH", "UNREAD"};
+                return {200, json({{"id", "t3"}, {"messages", QJsonArray{read, binned}}})};
             }
             if (path.endsWith("/labels") && r.method == "GET") {
                 QJsonArray list;
@@ -729,7 +788,7 @@ private slots:
         QCOMPARE(threads[0].subject, QString("Hello t1"));
         QCOMPARE(fetched.first().at(1).toInt(), 3);
         // Asked for unread mail in the inbox, with the token refreshed once refused.
-        QVERIFY(!google.matching("GET", "/gmail/v1/users/me/threads?maxResults=50&q=in%3Ainbox%20is%3Aunread").isEmpty());
+        QVERIFY(!google.matching("GET", "/gmail/v1/users/me/threads?maxResults=50&labelIds=INBOX&labelIds=UNREAD").isEmpty());
         QCOMPARE(google.matching("GET", "/gmail/v1/users/me/threads/t1").last().authorization, QByteArray("Bearer fresh"));
 
         auto body = [&](const QByteArray &method, const QByteArray &path) {
@@ -777,7 +836,10 @@ private slots:
         QCOMPARE(released.value("ids").toArray(), (QJsonArray{"m1", "m2"}));
         QCOMPARE(released.value("removeLabelIds").toArray(), QJsonArray{"L_held"});
 
-        QCOMPARE(gmailbox.webUrl("t1"), QUrl("https://mail.google.com/mail/?authuser=me@w.example#all/t1"));
+        MailThread opened;
+        opened.id = "t1";
+        QCOMPARE(gmailbox.webUrl(opened).toString(QUrl::FullyEncoded),
+                 QString("https://mail.google.com/mail/u/?authuser=me@w.example#all/t1"));
 
         // An error from Gmail comes back as the change's error.
         gmailbox.archive("gone");

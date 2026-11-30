@@ -34,7 +34,7 @@ public:
     int reply(const QString &thread, const QString &text) override;
     int restore(const QString &thread) override;
     int releaseHeld() override;
-    QUrl webUrl(const QString &thread) const override;
+    QUrl webUrl(const MailThread &thread) const override;
 
     // What the tests check.
     QStringList inbox() const;

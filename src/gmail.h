@@ -23,6 +23,10 @@ QList<Address> parseAddresses(const QString &header);
 QString formatAddress(const Address &address);
 // Gmail's snippets come HTML-escaped (&#39;, &amp;).
 QString decodeEntities(QString text);
+// Whether a thread from threads.get has a message still to read. Gmail gives a
+// thread every label any of its messages has, so a thread whose only unread
+// message is in the bin or spam is listed as unread, yet reads as read.
+bool hasUnread(const QJsonObject &thread);
 // A thread from threads.get with format=metadata.
 MailThread threadFromJson(const QJsonObject &thread);
 
@@ -46,6 +50,9 @@ QByteArray buildReply(const ReplyContext &context, const QString &text);
 // What `maildeck search --json` prints: the matching threads, newest first as
 // Gmail ranks them, for other tools (Osearchy) to list.
 QByteArray searchJson(const QList<MailThread> &threads);
+
+// Where a thread opens in Gmail's web app, in `account` when it's known.
+QUrl webUrl(const MailThread &thread, const QString &account);
 
 // The label a reminder is filed under, which the Apps Script reads back.
 QString remindLabel(const QDateTime &when);
@@ -71,7 +78,7 @@ public:
     int reply(const QString &thread, const QString &text) override;
     int restore(const QString &thread) override;
     int releaseHeld() override;
-    QUrl webUrl(const QString &thread) const override;
+    QUrl webUrl(const MailThread &thread) const override;
 
     // Threads matching a Gmail search ("from:ann budget"), at most `max`, in
     // the order Gmail lists them. Read-only: nothing in the mailbox changes.

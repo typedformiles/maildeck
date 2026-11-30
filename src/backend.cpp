@@ -1,6 +1,7 @@
 #include "backend.h"
 
-#include <QDesktopServices>
+#include "browser.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,7 +12,7 @@
 
 Backend::Backend(Mailbox *mailbox, const Schedule &schedule, const QString &cachePath, bool demo, QObject *parent)
     : QAbstractListModel(parent), m_mailbox(mailbox), m_schedule(schedule), m_cachePath(cachePath), m_demo(demo),
-      m_opener([](const QUrl &url) { QDesktopServices::openUrl(url); }) {
+      m_opener(browser::open) {
     connect(m_mailbox, &Mailbox::fetched, this, &Backend::onFetched);
     connect(m_mailbox, &Mailbox::fetchFailed, this, [this](const QString &error) {
         setLoading(false);
@@ -115,7 +116,7 @@ void Backend::reply(int row, const QString &text) {
 void Backend::open(int row) {
     if (row < 0 || row >= count())
         return;
-    m_opener(m_mailbox->webUrl(m_threads.at(row).id));
+    m_opener(m_mailbox->webUrl(m_threads.at(row)));
     emit opened();
 }
 
@@ -305,7 +306,9 @@ void Backend::loadCache() {
                                 o.value("subject").toString(),
                                 o.value("snippet").toString(),
                                 QDateTime::fromString(o.value("received").toString(), Qt::ISODate),
-                                o.value("messages").toInt(1)};
+                                o.value("messages").toInt(1),
+                                o.value("messageId").toString(),
+                                o.value("sentFirst").toBool()};
     }
     m_held = cache.value("held").toInt();
 }
@@ -321,7 +324,8 @@ void Backend::saveCache() const {
         threads << QJsonObject{{"id", t.id},           {"sender", t.sender},
                                {"address", t.address}, {"subject", t.subject},
                                {"snippet", t.snippet}, {"received", t.received.toString(Qt::ISODate)},
-                               {"messages", t.messages}};
+                               {"messages", t.messages}, {"messageId", t.messageId},
+                               {"sentFirst", t.sentFirst}};
     QSaveFile file(m_cachePath);
     file.setDirectWriteFallback(false);
     if (file.open(QIODevice::WriteOnly)) {
