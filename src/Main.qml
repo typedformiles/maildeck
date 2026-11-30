@@ -229,13 +229,20 @@ ApplicationWindow {
                 }
                 // Finger-sized, for when there is no keyboard to hand.
                 ToolButton {
-                    text: "↻"
-                    font.pixelSize: 22
+                    objectName: "refreshButton"
                     implicitWidth: 56
                     implicitHeight: 56
-                    enabled: !backend.loading
+                    enabled: win.ready && !backend.loading
                     Material.roundedScale: theme.radius
                     onClicked: backend.refresh()
+                    contentItem: Item {
+                        RefreshIcon {
+                            anchors.centerIn: parent
+                            spinning: backend.loading
+                            color: theme.foreground
+                            opacity: backend.loading || win.ready ? 1 : 0.4
+                        }
+                    }
                 }
                 ToolButton {
                     text: "?"
