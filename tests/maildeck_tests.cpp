@@ -260,12 +260,12 @@ private slots:
         return QDateTime(QDate(2026, 12, 2), QTime(hour, minute));
     }
 
-    void scheduleFindsTheNextBatch() {
+    void scheduleFindsTheNextRemindTime() {
         const Schedule schedule;
         QCOMPARE(schedule.next(wednesday(10)), wednesday(13));
-        // Strictly after: a batch at this very minute is the one that just landed.
+        // Strictly after: a reminder for this very minute would come back at once.
         QCOMPARE(schedule.next(wednesday(13)), wednesday(16, 30));
-        // After Friday's last batch comes Monday's first.
+        // After Friday's last time comes Monday's first.
         QCOMPARE(schedule.next(QDateTime(QDate(2026, 12, 4), QTime(17, 0))), QDateTime(QDate(2026, 12, 7), QTime(9, 0)));
     }
 
@@ -278,23 +278,24 @@ private slots:
             return keys;
         };
         const auto midweek = schedule.remindOptions(wednesday(10));
-        QCOMPARE(keys(midweek), (QStringList{"next", "evening", "tomorrow", "nextweek", "someday"}));
+        QCOMPARE(keys(midweek), (QStringList{"later", "evening", "tomorrow", "nextweek", "someday"}));
         QCOMPARE(midweek[0].when, wednesday(13));
         QCOMPARE(midweek[1].when, wednesday(16, 30));
         QCOMPARE(midweek[2].when, QDateTime(QDate(2026, 12, 3), QTime(9, 0)));
         QCOMPARE(midweek[3].when, QDateTime(QDate(2026, 12, 7), QTime(9, 0)));
         QVERIFY(!midweek[4].when.isValid());
 
-        // Before the last batch, "next" is the evening one, so it isn't offered twice.
-        QCOMPARE(keys(schedule.remindOptions(wednesday(16))), (QStringList{"next", "tomorrow", "nextweek", "someday"}));
-        // Friday night: Monday morning is next, tomorrow and next week at once.
+        // Before the last time, "later" is the evening one, so it isn't offered twice.
+        QCOMPARE(keys(schedule.remindOptions(wednesday(16))), (QStringList{"later", "tomorrow", "nextweek", "someday"}));
+        // Friday night: nothing is left today, and Monday morning is tomorrow
+        // and next week at once.
         QCOMPARE(keys(schedule.remindOptions(QDateTime(QDate(2026, 12, 4), QTime(20, 0)))),
-                 (QStringList{"next", "someday"}));
+                 (QStringList{"tomorrow", "someday"}));
     }
 
     void scheduleReadsTheConfig() {
         QTemporaryDir dir;
-        QVERIFY(write(dir.filePath("config.json"), R"({"batches": ["14:00", "08:15", "nonsense"], "days": [1, 3]})"));
+        QVERIFY(write(dir.filePath("config.json"), R"({"remindTimes": ["14:00", "08:15", "nonsense"], "remindDays": [1, 3]})"));
         const Schedule schedule = Schedule::load(dir.filePath("config.json"));
         QCOMPARE(schedule.times(), (QList<QTime>{QTime(8, 15), QTime(14, 0)}));
         QCOMPARE(schedule.days(), (QList<int>{1, 3}));
@@ -408,19 +409,22 @@ private slots:
         // A list fetched before the archive reached Gmail still has the thread.
         const QList<MailThread> stale{MailThread{first, "A", "a@example.com", "S", "", wednesday(), 1}};
         backend.done(0);
-        emit mailbox.fetched(stale, 0);
+        emit mailbox.fetched(stale);
         QCOMPARE(backend.rowOf(first), -1);
     }
 
-    void releasingHeldMailShowsIt() {
+    void dueRemindersComeBackWhenTheDeckOpens() {
         FakeMailbox mailbox;
         mailbox.fillWithSamples(wednesday());
+        mailbox.remind("t1", QDateTime::currentDateTime().addSecs(-60));
+        mailbox.remind("t2", QDateTime::currentDateTime().addDays(1));
+        mailbox.remind("t3", {});
         Backend backend(&mailbox);
         backend.refresh();
-        QTRY_COMPARE(backend.heldCount(), 4);
-        backend.releaseHeld();
-        QTRY_COMPARE(backend.count(), 10);
-        QCOMPARE(backend.heldCount(), 0);
+        QTRY_COMPARE(backend.count(), 4);
+        QVERIFY(backend.rowOf("t1") >= 0);
+        QCOMPARE(backend.rowOf("t2"), -1);
+        QCOMPARE(backend.rowOf("t3"), -1);
     }
 
     void theLastListIsCachedForTheNextOpening() {
@@ -438,7 +442,6 @@ private slots:
         FakeMailbox empty;
         Backend backend(&empty, {}, cache);
         QCOMPARE(backend.count(), 6);
-        QCOMPARE(backend.heldCount(), 4);
         QCOMPARE(backend.data(backend.index(0), Backend::SubjectRole).toString(),
                  QString("Q1 roadmap: comments by Thursday?"));
     }
@@ -716,7 +719,11 @@ private slots:
         QVERIFY(write(dir.filePath("client.json"), R"({"installed": {"client_id": "id-1", "client_secret": "s3"}})"));
         FakeGoogle google;
         int labelSerial = 0;
-        QHash<QString, QString> labels{{"Mail Deck/Held", "L_held"}};
+        // One reminder due long ago, one far ahead, and Someday.
+        QHash<QString, QString> labels{{"Mail Deck/Remind/2020-01-06 0900", "L_due"},
+                                       {"Mail Deck/Remind/2099-01-05 0900", "L_later"},
+                                       {"Mail Deck/Remind/Someday", "L_someday"}};
+        bool returned = false;
         bool expireOnce = true;
         google.handler = [&](const FakeGoogle::Request &r) -> QPair<int, QByteArray> {
             const QString path = QString::fromUtf8(r.path);
@@ -758,14 +765,18 @@ private slots:
                 labels.insert(name, id);
                 return {200, json({{"id", id}, {"name", name}})};
             }
-            if (path.endsWith("/labels/L_held"))
-                return {200, R"({"threadsTotal": 3})"};
+            if (r.method == "DELETE" && path.contains("/labels/")) {
+                labels.remove(labels.key(path.section('/', -1)));
+                return {204, ""};
+            }
             if (path.contains("/threads/gone/"))
                 return {404, R"({"error": {"message": "Requested entity was not found."}})"};
             if (path.contains("/modify") || path.endsWith("/messages/send") || path.endsWith("/batchModify"))
                 return {200, "{}"};
-            if (path.contains("/messages?"))
-                return {200, labels.contains("released") ? QByteArray("{}") : (labels.insert("released", "x"), QByteArray(R"({"messages": [{"id": "m1"}, {"id": "m2"}]})"))};
+            // The due reminder's messages, until they've been moved.
+            if (path.contains("/messages?") && path.contains("labelIds=L_due"))
+                return {200, std::exchange(returned, true) ? QByteArray("{}")
+                                                           : QByteArray(R"({"messages": [{"id": "m1"}, {"id": "m2"}]})")};
             return {404, R"({"error": {"message": "no such thing"}})"};
         };
         QNetworkAccessManager network;
@@ -786,7 +797,17 @@ private slots:
         QCOMPARE(threads.size(), 2);
         QCOMPARE(threads[0].id, QString("t1"));
         QCOMPARE(threads[0].subject, QString("Hello t1"));
-        QCOMPARE(fetched.first().at(1).toInt(), 3);
+        // The due reminder went back to the inbox, unread, and its label went;
+        // the others stayed where they are.
+        const QJsonObject back = QJsonDocument::fromJson(
+            google.matching("POST", "/gmail/v1/users/me/messages/batchModify").last().body).object();
+        QCOMPARE(back.value("ids").toArray(), (QJsonArray{"m1", "m2"}));
+        QCOMPARE(back.value("addLabelIds").toArray(), (QJsonArray{"INBOX", "UNREAD"}));
+        QCOMPARE(back.value("removeLabelIds").toArray(), QJsonArray{"L_due"});
+        QCOMPARE(google.matching("DELETE", "/gmail/v1/users/me/labels/").size(), 1);
+        QVERIFY(!labels.contains("Mail Deck/Remind/2020-01-06 0900"));
+        QVERIFY(labels.contains("Mail Deck/Remind/2099-01-05 0900"));
+        QVERIFY(labels.contains("Mail Deck/Remind/Someday"));
         // Asked for unread mail in the inbox, with the token refreshed once refused.
         QVERIFY(!google.matching("GET", "/gmail/v1/users/me/threads?maxResults=50&labelIds=INBOX&labelIds=UNREAD").isEmpty());
         QCOMPARE(google.matching("GET", "/gmail/v1/users/me/threads/t1").last().authorization, QByteArray("Bearer fresh"));
@@ -813,13 +834,13 @@ private slots:
         QTRY_COMPARE(finished.count(), 3);
         QVERIFY(labels.contains("Mail Deck/Remind/2026-12-02 1300"));
 
-        // Undo takes off the deck's labels, but never Held.
+        // Undo takes off the deck's labels.
         gmailbox.restore("t2");
         QTRY_COMPARE(finished.count(), 4);
         const QJsonObject restored = body("POST", "/gmail/v1/users/me/threads/t2/modify");
         QCOMPARE(restored.value("addLabelIds").toArray(), (QJsonArray{"INBOX", "UNREAD"}));
         QVERIFY(restored.value("removeLabelIds").toArray().contains("L2"));
-        QVERIFY(!restored.value("removeLabelIds").toArray().contains("L_held"));
+        QVERIFY(restored.value("removeLabelIds").toArray().contains("L_later"));
 
         gmailbox.reply("t1", "Thanks!");
         QTRY_COMPARE(finished.count(), 5);
@@ -830,12 +851,6 @@ private slots:
         QVERIFY(raw.contains("To: \"Ann\" <ann@x.example>\r\n"));
         QVERIFY(raw.contains("In-Reply-To: <t1@x>\r\n"));
 
-        gmailbox.releaseHeld();
-        QTRY_COMPARE(finished.count(), 6);
-        const QJsonObject released = body("POST", "/gmail/v1/users/me/messages/batchModify");
-        QCOMPARE(released.value("ids").toArray(), (QJsonArray{"m1", "m2"}));
-        QCOMPARE(released.value("removeLabelIds").toArray(), QJsonArray{"L_held"});
-
         MailThread opened;
         opened.id = "t1";
         QCOMPARE(gmailbox.webUrl(opened).toString(QUrl::FullyEncoded),
@@ -843,7 +858,7 @@ private slots:
 
         // An error from Gmail comes back as the change's error.
         gmailbox.archive("gone");
-        QTRY_COMPARE(finished.count(), 7);
+        QTRY_COMPARE(finished.count(), 6);
         QCOMPARE(finished.last().at(1).toString(), QString("Requested entity was not found."));
     }
 
@@ -1067,7 +1082,7 @@ private slots:
         backend.refresh();
         QTRY_COMPARE(backend.count(), 6);
         auto *status = item(window->contentItem(), "status");
-        QTRY_VERIFY(status->property("text").toString().startsWith("6 unread  ·  4 waiting  ·  next batch "));
+        QTRY_COMPARE(status->property("text").toString(), QString("6 unread"));
         auto *list = item(window->contentItem(), "list");
 
         // Down, then E archives the second thread; Z brings it back.
@@ -1082,7 +1097,7 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z);
         QCOMPARE(backend.rowOf(second), 1);
 
-        // S shows when it can come back; 1 picks the next batch.
+        // S shows when it can come back; 1 picks the soonest.
         auto *remind = item(window->contentItem(), "remindPanel");
         QTest::keyClick(window, Qt::Key_S);
         QVERIFY(remind->isVisible());
@@ -1116,13 +1131,10 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!help->isVisible());
 
-        // Clearing the inbox says when more is coming, and offers what's held.
+        // Clearing the inbox says so.
         while (backend.count() > 0)
             QTest::keyClick(window, Qt::Key_E);
-        auto *release = item(window->contentItem(), "releaseButton");
-        QTRY_VERIFY(release->isVisible());
-        QTest::keyClick(window, Qt::Key_B);
-        QTRY_COMPARE(backend.count(), 4);
+        QTRY_COMPARE(status->property("text").toString(), QString("0 unread"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

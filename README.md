@@ -8,14 +8,8 @@ appear as large rows. Deal with each one on the spot (archive it, move it to
 To do, have it come back later, or send a short reply) and the deck goes away
 again. Anything longer opens in Gmail.
 
-It is meant to pair with batched delivery: a Google Apps Script holds new mail
-under a Held label and releases it to the inbox at set times, so mail arrives
-a few times a day rather than all day. The deck shows how much is waiting and
-when the next batch lands, and can release it early.
-
-**Status:** the deck works with Gmail. The Apps Script that releases batches
-and brings reminders back is next; until then, reminded threads wait under
-their label. `maildeck --demo` runs on made-up mail instead.
+Nothing runs on Google's side: the deck is the only part, and it does its work
+when you open it. `maildeck --demo` runs on made-up mail instead.
 
 The deck follows the Omarchy theme live, and is as see-through as the theme
 makes your terminals.
@@ -27,11 +21,10 @@ makes your terminals.
 | `↑` `↓` / `J` `K` | Move between threads                  |
 | `E` / `Space`   | Done: archive it                        |
 | `T`             | To do                                   |
-| `S`             | Remind: bring it back at a later batch  |
+| `S`             | Remind: bring it back later             |
 | `Enter`         | Reply (Enter sends, Shift+Enter for a new line) |
 | `O`             | Open in Gmail                           |
 | `Z`             | Undo                                    |
-| `B`             | Release waiting mail now                |
 | `R`             | Check for mail                          |
 | `?`             | Show or hide the shortcuts              |
 | `Q` / `Esc`     | Close the deck                          |
@@ -42,17 +35,18 @@ and use the buttons along the bottom.
 ## Remind
 
 Gmail's own snooze isn't available to other apps, so Remind labels the thread
-with the time it should come back and takes it out of the inbox; the Apps
-Script returns it at that batch. The choices follow the batch schedule: the
-next batch, this evening, tomorrow, next week, or someday.
+with the time it should come back (`Mail Deck/Remind/2026-12-02 1300`) and
+takes it out of the inbox. Each time the deck opens, it puts every thread
+whose time has passed back in the inbox, unread, and deletes the label. So a
+reminder comes back the next time you open the deck, not to the minute, and
+Gmail elsewhere won't show it until then. Someday never comes back on its own.
 
-## Batches
-
-Weekdays at 09:00, 13:00 and 16:30 unless `~/.config/maildeck/config.json`
+The choices are later today, this evening, tomorrow, next week, or someday,
+at weekdays' 09:00, 13:00 and 16:30 unless `~/.config/maildeck/config.json`
 says otherwise:
 
 ```json
-{ "batches": ["09:00", "13:00", "16:30"], "days": [1, 2, 3, 4, 5] }
+{ "remindTimes": ["09:00", "13:00", "16:30"], "remindDays": [1, 2, 3, 4, 5] }
 ```
 
 ## Behaviour

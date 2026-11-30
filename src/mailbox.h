@@ -32,7 +32,8 @@ class Mailbox : public QObject {
 public:
     using QObject::QObject;
 
-    // Unread threads in the inbox, newest first, and how many wait in Held.
+    // Unread threads in the inbox, newest first, after returning any
+    // reminders that have come due.
     virtual void fetch() = 0;
 
     virtual int archive(const QString &thread) = 0;
@@ -45,9 +46,6 @@ public:
     // Undoes any of the above but a sent reply: back in the inbox, unread,
     // without the deck's labels.
     virtual int restore(const QString &thread) = 0;
-    // Moves everything in Held to the inbox now, ahead of the next batch.
-    virtual int releaseHeld() = 0;
-
     // Where the thread opens in the mailbox's own web app.
     virtual QUrl webUrl(const MailThread &thread) const = 0;
 
@@ -62,7 +60,7 @@ signals:
     void accountChanged();
     // Something about the account went wrong, such as a refused sign-in.
     void accountFailed(const QString &error);
-    void fetched(const QList<MailThread> &threads, int held);
+    void fetched(const QList<MailThread> &threads);
     void fetchFailed(const QString &error);
     void finished(int request, const QString &error);
 };

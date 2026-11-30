@@ -23,8 +23,6 @@ class Backend : public QAbstractListModel {
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY loadingChanged)
     Q_PROPERTY(QString problem READ problem NOTIFY problemChanged)
-    Q_PROPERTY(int heldCount READ heldCount NOTIFY heldCountChanged)
-    Q_PROPERTY(QDateTime nextBatch READ nextBatch NOTIFY nextBatchChanged)
     Q_PROPERTY(bool demo READ demo CONSTANT)
     // Whether Gmail can be used: ready, loading, signedOut or signingIn.
     Q_PROPERTY(QString account READ account NOTIFY accountChanged)
@@ -51,8 +49,6 @@ public:
     int count() const { return int(m_threads.size()); }
     bool loading() const { return m_loading; }
     QString problem() const { return m_problem; }
-    int heldCount() const { return m_held; }
-    QDateTime nextBatch() const { return m_nextBatch; }
     bool demo() const { return m_demo; }
     QString account() const { return m_mailbox->account(); }
     QString setupProblem() const { return m_mailbox->setupProblem(); }
@@ -70,7 +66,6 @@ public:
     Q_INVOKABLE void reply(int row, const QString &text);
     Q_INVOKABLE void open(int row);
     Q_INVOKABLE void undo();
-    Q_INVOKABLE void releaseHeld();
     // Works the Remind choices out again from the time now.
     Q_INVOKABLE void updateRemindOptions();
     // Sends the replies still waiting out their undo time: the deck is closing.
@@ -87,8 +82,6 @@ signals:
     void countChanged();
     void loadingChanged();
     void problemChanged();
-    void heldCountChanged();
-    void nextBatchChanged();
     void lastActionChanged();
     void remindOptionsChanged();
     void accountChanged();
@@ -110,7 +103,7 @@ private:
     void send(int serial);
     void track(int request, const QString &thread);
     void onFinished(int request, const QString &error);
-    void onFetched(const QList<MailThread> &threads, int held);
+    void onFetched(const QList<MailThread> &threads);
     void putBack(const MailThread &thread, int row);
     void dropChange(int serial);
     void setProblem(const QString &problem);
@@ -126,8 +119,6 @@ private:
     QList<MailThread> m_threads;
     bool m_loading = false;
     QString m_problem;
-    int m_held = 0;
-    QDateTime m_nextBatch;
     QList<Change> m_undo;
     int m_serial = 0;
     // Requests still on their way, and the threads they are about, which a

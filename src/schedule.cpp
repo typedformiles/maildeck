@@ -31,24 +31,24 @@ Schedule Schedule::load(const QString &path) {
         return {};
     const QJsonObject config = QJsonDocument::fromJson(file.readAll()).object();
     QList<QTime> times;
-    for (const QJsonValue &value : config.value("batches").toArray())
+    for (const QJsonValue &value : config.value("remindTimes").toArray())
         times << QTime::fromString(value.toString(), "HH:mm");
     QList<int> days;
-    for (const QJsonValue &value : config.value("days").toArray())
+    for (const QJsonValue &value : config.value("remindDays").toArray())
         days << value.toInt();
     return Schedule(times, days);
 }
 
 QDateTime Schedule::next(const QDateTime &moment) const {
-    // Batch days repeat weekly, so a week and a day always reaches one.
+    // Remind days repeat weekly, so a week and a day always reaches one.
     for (int offset = 0; offset <= 8; ++offset) {
         const QDate date = moment.date().addDays(offset);
-        if (!isBatchDay(date))
+        if (!isRemindDay(date))
             continue;
         for (const QTime &time : m_times) {
-            const QDateTime batch(date, time);
-            if (batch > moment)
-                return batch;
+            const QDateTime at(date, time);
+            if (at > moment)
+                return at;
         }
     }
     return {};
@@ -56,7 +56,7 @@ QDateTime Schedule::next(const QDateTime &moment) const {
 
 QDateTime Schedule::firstOn(const QDate &date) const {
     for (int offset = 0; offset <= 7; ++offset)
-        if (const QDate day = date.addDays(offset); isBatchDay(day))
+        if (const QDate day = date.addDays(offset); isRemindDay(day))
             return QDateTime(day, m_times.first());
     return {};
 }
@@ -71,13 +71,15 @@ QList<Schedule::Option> Schedule::remindOptions(const QDateTime &now) const {
                 return;
         options << Option{key, when};
     };
-    add("next", next(now));
-    // The day's last batch, while it's still to come.
-    if (isBatchDay(now.date()))
+    // Later today, while a time today is still to come.
+    if (const QDateTime later = next(now); later.date() == now.date())
+        add("later", later);
+    // The day's last time, while it's still to come.
+    if (isRemindDay(now.date()))
         if (const QDateTime evening(now.date(), m_times.last()); evening > now)
             add("evening", evening);
     add("tomorrow", firstOn(now.date().addDays(1)));
-    // Monday, or the week's first batch day after it.
+    // Monday, or the week's first remind day after it.
     add("nextweek", firstOn(now.date().addDays(8 - now.date().dayOfWeek())));
     options << Option{"someday", {}};
     return options;

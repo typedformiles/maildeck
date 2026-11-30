@@ -70,7 +70,7 @@ ApplicationWindow {
         }
     }
 
-    // When a batch or reminder lands: "13:00" today, "Tomorrow 09:00", "Mon 09:00".
+    // When a reminder comes back: "13:00" today, "Tomorrow 09:00", "Mon 09:00".
     function whenText(when) {
         void translator.language
         if (!when || isNaN(when.getTime()))
@@ -102,7 +102,7 @@ ApplicationWindow {
     }
     function remindName(option) {
         switch (option.key) {
-        case "next": return qsTr("Next batch")
+        case "later": return qsTr("Later today")
         case "evening": return qsTr("This evening")
         case "tomorrow":
             return option.when.toDateString() === new Date(win.now + 86400000).toDateString()
@@ -152,7 +152,6 @@ ApplicationWindow {
     Shortcut { sequence: "Enter"; enabled: win.listing && win.hasCurrent; onActivated: win.startReply() }
     Shortcut { sequence: "O"; enabled: win.listing && win.hasCurrent; onActivated: backend.open(win.current) }
     Shortcut { sequence: "R"; enabled: win.listing; onActivated: backend.refresh() }
-    Shortcut { sequence: "B"; enabled: win.listing && backend.heldCount > 0; onActivated: backend.releaseHeld() }
     Shortcut { sequence: "Z"; enabled: win.listing && backend.canUndo; onActivated: backend.undo() }
     Shortcut { sequences: [StandardKey.Undo]; enabled: win.listing && backend.canUndo; onActivated: backend.undo() }
     Shortcut { sequence: "?"; enabled: win.listing || win.mode === "help"; onActivated: win.mode = win.listing ? "help" : "list" }
@@ -215,13 +214,7 @@ ApplicationWindow {
                 Label {
                     objectName: "status"
                     opacity: win.ready ? 1 : 0
-                    text: {
-                        let parts = [qsTr("%n unread", "", backend.count)]
-                        if (backend.heldCount > 0)
-                            parts.push(qsTr("%n waiting", "", backend.heldCount))
-                        parts.push(qsTr("next batch %1").arg(win.whenText(backend.nextBatch)))
-                        return parts.join("  ·  ")
-                    }
+                    text: qsTr("%n unread", "", backend.count)
                     color: Qt.alpha(theme.foreground, 0.6)
                     font.pixelSize: 15
                     elide: Text.ElideRight
@@ -299,7 +292,7 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar {}
                 }
 
-                // An empty inbox says so, and when the next mail arrives.
+                // An empty inbox says so.
                 ColumnLayout {
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 48, 460)
@@ -313,39 +306,6 @@ ApplicationWindow {
                         font.bold: true
                         horizontalAlignment: Text.AlignHCenter
                         Layout.fillWidth: true
-                    }
-                    Label {
-                        visible: !backend.loading
-                        text: backend.heldCount > 0
-                              ? qsTr("%n waiting for the next batch at %1", "", backend.heldCount).arg(win.whenText(backend.nextBatch))
-                              : qsTr("The next batch lands at %1").arg(win.whenText(backend.nextBatch))
-                        color: Qt.alpha(theme.foreground, 0.6)
-                        font.pixelSize: 16
-                        wrapMode: Text.Wrap
-                        horizontalAlignment: Text.AlignHCenter
-                        Layout.fillWidth: true
-                    }
-                    Button {
-                        id: releaseButton
-                        objectName: "releaseButton"
-                        visible: !backend.loading && backend.heldCount > 0
-                        text: qsTr("Release now")
-                        highlighted: true
-                        focusPolicy: Qt.NoFocus
-                        Material.roundedScale: theme.radius
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.topMargin: 8
-                        implicitHeight: 56
-                        onClicked: backend.releaseHeld()
-                        // A highlighted button colors its caption by Material's own
-                        // rule, not Material.foreground, so it can't read on every accent.
-                        contentItem: Label {
-                            text: releaseButton.text
-                            font: releaseButton.font
-                            color: theme.accentForeground
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
                     }
                 }
             }
@@ -696,7 +656,6 @@ ApplicationWindow {
                             { keys: "Enter", what: qsTr("Reply") },
                             { keys: "O", what: qsTr("Open in Gmail") },
                             { keys: "Z", what: qsTr("Undo") },
-                            { keys: "B", what: qsTr("Release waiting mail now") },
                             { keys: "R", what: qsTr("Check for mail") },
                             { keys: "?", what: qsTr("Show or hide the shortcuts") },
                             { keys: "Q / Esc", what: qsTr("Close the deck") }

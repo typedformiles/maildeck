@@ -245,6 +245,13 @@ QString remindLabel(const QDateTime &when) {
     return when.isValid() ? "Mail Deck/Remind/" + when.toString("yyyy-MM-dd HHmm") : "Mail Deck/Remind/Someday";
 }
 
+QDateTime remindTime(const QString &label) {
+    const QString prefix = "Mail Deck/Remind/";
+    if (!label.startsWith(prefix))
+        return {};
+    return QDateTime::fromString(label.mid(prefix.size()), "yyyy-MM-dd HHmm");
+}
+
 } // namespace gmail
 
 GmailMailbox::GmailMailbox(GoogleAuth *auth, QNetworkAccessManager *network, QObject *parent, const QUrl &api)
@@ -370,62 +377,123 @@ void GmailMailbox::fetch() {
             emit fetchFailed(error);
             return;
         }
-        // By label, not by search ("in:inbox is:unread"): Gmail's search index
-        // lags behind, so a thread read moments ago could still come back.
-        call("GET", "threads?maxResults=50&labelIds=INBOX&labelIds=UNREAD", {},
-             [this](const QJsonObject &json, const QString &error) {
+        // A fresh look at the labels, so every reminder label is seen.
+        m_labelsLoaded = false;
+        withLabels([this](const QString &error) {
             if (!error.isEmpty()) {
                 emit fetchFailed(error);
                 return;
             }
-            const QJsonArray listed = json.value("threads").toArray();
-            // Every thread's headers, and the Held count, gathered before one answer.
-            struct Gathering {
-                QList<MailThread> threads;
-                int held = 0;
-                int waiting = 0;
-                QString error;
-            };
-            auto gathering = std::make_shared<Gathering>();
-            gathering->waiting = int(listed.size()) + 1;
-            auto one = [this, gathering] {
-                if (--gathering->waiting > 0)
-                    return;
-                if (!gathering->error.isEmpty()) {
-                    emit fetchFailed(gathering->error);
-                    return;
-                }
-                std::sort(gathering->threads.begin(), gathering->threads.end(),
-                          [](const MailThread &a, const MailThread &b) { return a.received > b.received; });
-                emit fetched(gathering->threads, gathering->held);
-            };
-            for (const QJsonValue &value : listed) {
-                const QString id = value.toObject().value("id").toString();
-                call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
-                                           "&metadataHeaders=Message-ID", {},
-                     [gathering, one](const QJsonObject &thread, const QString &error) {
-                         if (error.isEmpty()) {
-                             if (gmail::hasUnread(thread))
-                                 gathering->threads << gmail::threadFromJson(thread);
-                         } else
-                             gathering->error = error;
-                         one();
-                     });
+            QStringList due;
+            const QDateTime now = QDateTime::currentDateTime();
+            for (auto it = m_labels.cbegin(); it != m_labels.cend(); ++it) {
+                const QDateTime when = gmail::remindTime(it.key());
+                if (when.isValid() && when <= now)
+                    due << it.key();
             }
-            // A fresh look at the labels each time, so Held made by the Apps Script is found.
-            m_labelsLoaded = false;
-            withLabels([this, gathering, one](const QString &error) {
-                const QString held = m_labels.value(gmail::heldLabel);
-                if (!error.isEmpty() || held.isEmpty()) {
-                    one();
-                    return;
-                }
-                call("GET", "labels/" + held, {}, [gathering, one](const QJsonObject &label, const QString &) {
-                    gathering->held = label.value("threadsTotal").toInt();
-                    one();
-                });
+            returnReminders(due, [this](const QString &error) {
+                if (!error.isEmpty())
+                    emit fetchFailed(error);
+                else
+                    listInbox();
             });
         });
+    });
+}
+
+// Reminders that have come due go back to the inbox, unread, one label at a
+// time; each label is then deleted, as nothing else is filed under it.
+void GmailMailbox::returnReminders(QStringList due, std::function<void(const QString &)> done) {
+    if (due.isEmpty()) {
+        done({});
+        return;
+    }
+    const QString name = due.takeFirst();
+    const QString id = m_labels.value(name);
+    returnPage(id, [=, this](const QString &error) {
+        if (!error.isEmpty()) {
+            done(error);
+            return;
+        }
+        call("DELETE", "labels/" + id, {}, [=, this](const QJsonObject &, const QString &error) {
+            if (!error.isEmpty()) {
+                done(error);
+                return;
+            }
+            m_labels.remove(name);
+            returnReminders(due, done);
+        });
+    });
+}
+
+// A label's messages back to the inbox, unread, a page at a time.
+void GmailMailbox::returnPage(const QString &label, std::function<void(const QString &)> done) {
+    call("GET", "messages?maxResults=500&labelIds=" + label, {}, [=, this](const QJsonObject &json, const QString &error) {
+        const QJsonArray messages = json.value("messages").toArray();
+        if (!error.isEmpty() || messages.isEmpty()) {
+            done(error);
+            return;
+        }
+        QJsonArray ids;
+        for (const QJsonValue &value : messages)
+            ids << value.toObject().value("id");
+        call("POST", "messages/batchModify",
+             {{"ids", ids}, {"addLabelIds", QJsonArray{"INBOX", "UNREAD"}}, {"removeLabelIds", QJsonArray{label}}},
+             [=, this](const QJsonObject &, const QString &error) {
+                 if (!error.isEmpty())
+                     done(error);
+                 else
+                     returnPage(label, done);
+             });
+    });
+}
+
+void GmailMailbox::listInbox() {
+    // By label, not by search ("in:inbox is:unread"): Gmail's search index
+    // lags behind, so a thread read moments ago could still come back.
+    call("GET", "threads?maxResults=50&labelIds=INBOX&labelIds=UNREAD", {},
+         [this](const QJsonObject &json, const QString &error) {
+        if (!error.isEmpty()) {
+            emit fetchFailed(error);
+            return;
+        }
+        const QJsonArray listed = json.value("threads").toArray();
+        // Every thread's headers, gathered before one answer.
+        struct Gathering {
+            QList<MailThread> threads;
+            int waiting = 0;
+            QString error;
+        };
+        auto gathering = std::make_shared<Gathering>();
+        gathering->waiting = int(listed.size());
+        if (listed.isEmpty()) {
+            emit fetched({});
+            return;
+        }
+        auto one = [this, gathering] {
+            if (--gathering->waiting > 0)
+                return;
+            if (!gathering->error.isEmpty()) {
+                emit fetchFailed(gathering->error);
+                return;
+            }
+            std::sort(gathering->threads.begin(), gathering->threads.end(),
+                      [](const MailThread &a, const MailThread &b) { return a.received > b.received; });
+            emit fetched(gathering->threads);
+        };
+        for (const QJsonValue &value : listed) {
+            const QString id = value.toObject().value("id").toString();
+            call("GET", "threads/" + id + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
+                                       "&metadataHeaders=Message-ID", {},
+                 [gathering, one](const QJsonObject &thread, const QString &error) {
+                     if (error.isEmpty()) {
+                         if (gmail::hasUnread(thread))
+                             gathering->threads << gmail::threadFromJson(thread);
+                     } else
+                         gathering->error = error;
+                     one();
+                 });
+        }
     });
 }
 
@@ -554,49 +622,13 @@ int GmailMailbox::restore(const QString &thread) {
                 finish(error);
                 return;
             }
-            // Off with whichever of the deck's labels it was given, but Held,
-            // which belongs to the batching.
+            // Off with whichever of the deck's labels it was given.
             QStringList remove;
             for (auto it = m_labels.cbegin(); it != m_labels.cend(); ++it)
-                if (it.key().startsWith(gmail::root + "/") && it.key() != gmail::heldLabel)
+                if (it.key().startsWith(gmail::root + "/"))
                     remove << it.value();
             modify(thread, {"INBOX", "UNREAD"}, remove, finish);
         });
-    });
-}
-
-int GmailMailbox::releaseHeld() {
-    return change([=, this](auto finish) {
-        m_labelsLoaded = false;
-        withLabels([=, this](const QString &error) {
-            const QString held = m_labels.value(gmail::heldLabel);
-            if (!error.isEmpty() || held.isEmpty())
-                finish(error);
-            else
-                releasePage(held, finish);
-        });
-    });
-}
-
-// Held's messages back to the inbox, a page at a time, until none are left.
-void GmailMailbox::releasePage(const QString &held, std::function<void(const QString &)> finish) {
-    call("GET", "messages?maxResults=500&labelIds=" + held, {}, [=, this](const QJsonObject &json, const QString &error) {
-        const QJsonArray messages = json.value("messages").toArray();
-        if (!error.isEmpty() || messages.isEmpty()) {
-            finish(error);
-            return;
-        }
-        QJsonArray ids;
-        for (const QJsonValue &value : messages)
-            ids << value.toObject().value("id");
-        call("POST", "messages/batchModify",
-             {{"ids", ids}, {"addLabelIds", QJsonArray{"INBOX"}}, {"removeLabelIds", QJsonArray{held}}},
-             [=, this](const QJsonObject &, const QString &error) {
-                 if (!error.isEmpty())
-                     finish(error);
-                 else
-                     releasePage(held, finish);
-             });
     });
 }
 

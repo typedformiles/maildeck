@@ -26,7 +26,6 @@ Backend::Backend(Mailbox *mailbox, const Schedule &schedule, const QString &cach
             refresh();
     });
     loadCache();
-    m_nextBatch = m_schedule.next(m_clock());
     updateRemindOptions();
 }
 
@@ -83,8 +82,6 @@ void Backend::refresh() {
     if (account() != "ready")
         return;
     setLoading(true);
-    m_nextBatch = m_schedule.next(m_clock());
-    emit nextBatchChanged();
     updateRemindOptions();
     m_mailbox->fetch();
 }
@@ -183,12 +180,6 @@ void Backend::undo() {
     emit lastActionChanged();
 }
 
-void Backend::releaseHeld() {
-    if (m_held == 0)
-        return;
-    track(m_mailbox->releaseHeld(), {});
-}
-
 void Backend::track(int request, const QString &thread) {
     m_requests.insert(request, thread);
     updateLocker();
@@ -199,14 +190,6 @@ void Backend::onFinished(int request, const QString &error) {
         return;
     const QString thread = m_requests.take(request);
     updateLocker();
-    if (thread.isEmpty()) {
-        // Held was released: show what arrived.
-        if (error.isEmpty())
-            refresh();
-        else
-            setProblem(tr("Couldn't release the waiting mail: %1").arg(error));
-        return;
-    }
     if (error.isEmpty())
         return;
     // The change didn't happen, so the thread is still in the inbox: show it again.
@@ -221,7 +204,7 @@ void Backend::onFinished(int request, const QString &error) {
     }
 }
 
-void Backend::onFetched(const QList<MailThread> &threads, int held) {
+void Backend::onFetched(const QList<MailThread> &threads) {
     setLoading(false);
     setProblem({});
     // A thread the deck has just changed may still be in a list fetched before
@@ -238,10 +221,6 @@ void Backend::onFetched(const QList<MailThread> &threads, int held) {
     m_threads = shown;
     endResetModel();
     emit countChanged();
-    if (held != m_held) {
-        m_held = held;
-        emit heldCountChanged();
-    }
     saveCache();
 }
 
@@ -310,7 +289,6 @@ void Backend::loadCache() {
                                 o.value("messageId").toString(),
                                 o.value("sentFirst").toBool()};
     }
-    m_held = cache.value("held").toInt();
 }
 
 void Backend::saveCache() const {
@@ -329,7 +307,7 @@ void Backend::saveCache() const {
     QSaveFile file(m_cachePath);
     file.setDirectWriteFallback(false);
     if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(QJsonObject{{"threads", threads}, {"held", m_held}}).toJson(QJsonDocument::Compact));
+        file.write(QJsonDocument(QJsonObject{{"threads", threads}}).toJson(QJsonDocument::Compact));
         file.commit();
     }
 }

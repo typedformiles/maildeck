@@ -54,12 +54,13 @@ QByteArray searchJson(const QList<MailThread> &threads);
 // Where a thread opens in Gmail's web app, in `account` when it's known.
 QUrl webUrl(const MailThread &thread, const QString &account);
 
-// The label a reminder is filed under, which the Apps Script reads back.
+// The label a reminder is filed under, and the time read back from one:
+// invalid for Someday and for any other label.
 QString remindLabel(const QDateTime &when);
+QDateTime remindTime(const QString &label);
 
 inline const QString root = "Mail Deck";
 inline const QString todoLabel = "Mail Deck/To do";
-inline const QString heldLabel = "Mail Deck/Held";
 
 } // namespace gmail
 
@@ -77,7 +78,6 @@ public:
     int remind(const QString &thread, const QDateTime &when) override;
     int reply(const QString &thread, const QString &text) override;
     int restore(const QString &thread) override;
-    int releaseHeld() override;
     QUrl webUrl(const MailThread &thread) const override;
 
     // Threads matching a Gmail search ("from:ann budget"), at most `max`, in
@@ -102,7 +102,9 @@ private:
     void withProfile(std::function<void(const QString &error)> done);
     void modify(const QString &thread, const QStringList &add, const QStringList &remove,
                 std::function<void(const QString &)> finish);
-    void releasePage(const QString &held, std::function<void(const QString &)> finish);
+    void listInbox();
+    void returnReminders(QStringList due, std::function<void(const QString &)> done);
+    void returnPage(const QString &label, std::function<void(const QString &)> done);
 
     GoogleAuth *m_auth;
     QNetworkAccessManager *m_network;
