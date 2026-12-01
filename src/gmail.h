@@ -29,6 +29,14 @@ QString decodeEntities(QString text);
 bool hasUnread(const QJsonObject &thread);
 // A thread from threads.get with format=metadata.
 MailThread threadFromJson(const QJsonObject &thread);
+// A thread from threads.get with format=full: each message's text, oldest
+// first, without the quoted history replies carry. Plain text when the
+// message has it, otherwise its HTML as text; no images or attachments.
+QList<MailMessage> messagesFromJson(const QJsonObject &thread);
+// HTML mail as plain text.
+QString htmlToText(const QString &html);
+// A reply's own words: the quoted earlier messages below them taken off.
+QString withoutQuote(const QString &text);
 
 // What a reply needs from the thread: the newest message's headers.
 struct ReplyContext {
@@ -74,7 +82,9 @@ public:
                  const QUrl &api = QUrl("https://gmail.googleapis.com/gmail/v1/users/me/"));
 
     void fetch() override;
+    void fetchMessages(const QString &thread) override;
     int archive(const QString &thread) override;
+    int markRead(const QString &thread) override;
     int todo(const QString &thread) override;
     int remind(const QString &thread, const QDateTime &when) override;
     int reply(const QString &thread, const QString &text) override;

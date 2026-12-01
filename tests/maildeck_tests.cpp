@@ -302,7 +302,7 @@ private slots:
         QCOMPARE(Schedule::load(dir.filePath("missing.json")).times().size(), 3);
     }
 
-    void doneArchivesAndUndoBringsItBack() {
+    void archiveAndUndoBringsItBack() {
         FakeMailbox mailbox;
         mailbox.fillWithSamples(wednesday());
         Backend backend(&mailbox);
@@ -310,10 +310,10 @@ private slots:
         QTRY_COMPARE(backend.count(), 6);
         const QString first = backend.idAt(0);
 
-        backend.done(0);
+        backend.archive(0);
         // Gone from the deck at once, from the inbox once the mailbox answers.
         QCOMPARE(backend.count(), 5);
-        QCOMPARE(backend.lastAction(), QString("done"));
+        QCOMPARE(backend.lastAction(), QString("archive"));
         QTRY_VERIFY(!mailbox.inbox().contains(first));
 
         backend.undo();
@@ -321,6 +321,57 @@ private slots:
         QCOMPARE(backend.idAt(0), first);
         QVERIFY(!backend.canUndo());
         QTRY_VERIFY(mailbox.inbox().contains(first));
+    }
+
+    void markReadKeepsItInTheInbox() {
+        FakeMailbox mailbox;
+        mailbox.fillWithSamples(wednesday());
+        Backend backend(&mailbox);
+        backend.refresh();
+        QTRY_COMPARE(backend.count(), 6);
+        const QString first = backend.idAt(0);
+
+        backend.markRead(0);
+        QCOMPARE(backend.count(), 5);
+        QCOMPARE(backend.lastAction(), QString("read"));
+        QTRY_VERIFY(mailbox.isRead(first));
+        QVERIFY(mailbox.inbox().contains(first));
+        // Read, so no longer listed, but still in the inbox.
+        backend.refresh();
+        QTRY_VERIFY(!backend.loading());
+        QCOMPARE(backend.rowOf(first), -1);
+
+        backend.undo();
+        QCOMPARE(backend.idAt(0), first);
+        QTRY_VERIFY(!mailbox.isRead(first));
+    }
+
+    void aThreadCanBeReadBeforeDeciding() {
+        FakeMailbox mailbox;
+        mailbox.fillWithSamples(wednesday());
+        Backend backend(&mailbox);
+        backend.refresh();
+        QTRY_COMPARE(backend.count(), 6);
+        QSignalSpy fetched(&mailbox, &Mailbox::messagesFetched);
+
+        backend.preview(0);
+        QCOMPARE(backend.previewThread(), backend.idAt(0));
+        QVERIFY(backend.previewLoading());
+        QTRY_VERIFY(!backend.previewLoading());
+        QCOMPARE(backend.previewMessages().size(), 1);
+        QVERIFY(backend.previewMessages().first().toMap().value("body").toString().contains("hiring plan"));
+        // Reading leaves it unread.
+        QVERIFY(!mailbox.isRead(backend.idAt(0)));
+
+        // Fetched once while the deck runs.
+        backend.preview(0);
+        QVERIFY(!backend.previewLoading());
+        QCOMPARE(fetched.count(), 1);
+
+        mailbox.failNext("offline");
+        backend.preview(1);
+        QTRY_COMPARE(backend.previewProblem(), QString("offline"));
+        QVERIFY(backend.previewMessages().isEmpty());
     }
 
     void todoAndRemindLabelTheThread() {
@@ -385,7 +436,7 @@ private slots:
         const QString first = backend.idAt(0);
 
         mailbox.failNext("offline");
-        backend.done(0);
+        backend.archive(0);
         QCOMPARE(backend.count(), 5);
         QTRY_COMPARE(backend.count(), 6);
         QCOMPARE(backend.idAt(0), first);
@@ -408,7 +459,7 @@ private slots:
 
         // A list fetched before the archive reached Gmail still has the thread.
         const QList<MailThread> stale{MailThread{first, "A", "a@example.com", "S", "", wednesday(), 1}};
-        backend.done(0);
+        backend.archive(0);
         emit mailbox.fetched(stale);
         QCOMPARE(backend.rowOf(first), -1);
     }
@@ -488,6 +539,59 @@ private slots:
         QCOMPARE(t.snippet, QString("See you & Ann there"));
         QCOMPARE(t.messages, 2);
         QCOMPARE(t.received, QDateTime::fromMSecsSinceEpoch(1764500000000));
+    }
+
+    void aThreadReadsAsPlainText() {
+        auto data = [](const QByteArray &text) {
+            return QJsonObject{{"data", QString::fromLatin1(text.toBase64(QByteArray::Base64UrlEncoding))}};
+        };
+        auto headers = [](const QString &from) {
+            return QJsonArray{QJsonObject{{"name", "From"}, {"value", from}}};
+        };
+        // Plain text wins over HTML, and the quoted history goes.
+        QJsonObject plainAndHtml{{"mimeType", "multipart/alternative"},
+                                 {"parts", QJsonArray{QJsonObject{{"mimeType", "text/plain"},
+                                                                  {"headers", QJsonArray{QJsonObject{{"name", "Content-Type"}, {"value", "text/plain; charset=\"UTF-8\""}}}},
+                                                                  {"body", data("Sounds good. Café at 1?\r\n\r\nOn Tue, 1 Dec 2026 at 09:00, Ann <ann@x.example> wrote:\r\n> Lunch?\r\n> \r\n")}},
+                                                      QJsonObject{{"mimeType", "text/html"}, {"body", data("<p>ignored</p>")}}}}};
+        plainAndHtml["headers"] = headers("Bo <bo@x.example>");
+        // HTML only: text, without images or Gmail's quote.
+        QJsonObject htmlOnly{{"mimeType", "text/html"},
+                             {"headers", headers("Ann <ann@x.example>")},
+                             {"body", data("<html><head><style>p{color:red}</style></head><body><p>Hi &amp; welcome</p>"
+                                           "<img src=\"https://track.example/p.gif\"><p>Second line</p>"
+                                           "<div class=\"gmail_quote\">On Mon wrote: old stuff</div></body></html>")}};
+        // An attachment named text/plain is not the message.
+        QJsonObject withAttachment{{"mimeType", "multipart/mixed"},
+                                   {"headers", headers("Cy <cy@x.example>")},
+                                   {"parts", QJsonArray{QJsonObject{{"mimeType", "text/plain"}, {"filename", "notes.txt"}, {"body", data("attached")}},
+                                                        QJsonObject{{"mimeType", "text/html"}, {"body", data("<b>Body</b>")}}}}};
+        const QJsonObject thread{{"id", "t1"}, {"messages", QJsonArray{
+            QJsonObject{{"internalDate", "1000"}, {"payload", htmlOnly}},
+            QJsonObject{{"internalDate", "2000"}, {"payload", plainAndHtml}},
+            QJsonObject{{"internalDate", "2500"}, {"labelIds", QJsonArray{"TRASH"}}, {"payload", plainAndHtml}},
+            QJsonObject{{"internalDate", "3000"}, {"payload", withAttachment}}}}};
+
+        const QList<MailMessage> messages = gmail::messagesFromJson(thread);
+        QCOMPARE(messages.size(), 3);
+        QCOMPARE(messages[0].sender, QString("Ann"));
+        QCOMPARE(messages[0].body, QString("Hi & welcome\nSecond line"));
+        QCOMPARE(messages[1].sender, QString("Bo"));
+        QCOMPARE(messages[1].body, QString("Sounds good. Café at 1?"));
+        QCOMPARE(messages[1].received, QDateTime::fromMSecsSinceEpoch(2000));
+        QCOMPARE(messages[2].body, QString("Body"));
+    }
+
+    void quotedHistoryIsLeftOut() {
+        QCOMPARE(gmail::withoutQuote("Yes.\n\nOn Tue, 1 Dec 2026, Ann\n<ann@x.example> wrote:\n> Ok?\n>\n> > Older"),
+                 QString("Yes."));
+        QCOMPARE(gmail::withoutQuote("Fine by me\n\n________________________________\nFrom: Ann\nSent: Tuesday"),
+                 QString("Fine by me"));
+        QCOMPARE(gmail::withoutQuote("See below\n-----Original Message-----\nFrom: Ann"), QString("See below"));
+        // A message that is all quote keeps it, rather than reading as empty.
+        QCOMPARE(gmail::withoutQuote("> just this"), QString("> just this"));
+        // Quotes inside a message, with words after them, stay.
+        QCOMPARE(gmail::withoutQuote("You said:\n> a\nI agree"), QString("You said:\n> a\nI agree"));
     }
 
     void aReplyGoesToEveryoneButMe() {
@@ -823,28 +927,35 @@ private slots:
         QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t1/modify").value("removeLabelIds").toArray(),
                  (QJsonArray{"INBOX", "UNREAD"}));
 
+        // Mark as read takes off UNREAD and nothing else.
+        gmailbox.markRead("t1");
+        QTRY_COMPARE(finished.count(), 2);
+        QVERIFY(finished.last().at(1).toString().isEmpty());
+        QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t1/modify").value("removeLabelIds").toArray(), QJsonArray{"UNREAD"});
+        QVERIFY(body("POST", "/gmail/v1/users/me/threads/t1/modify").value("addLabelIds").toArray().isEmpty());
+
         // To do makes its label, under a parent, the first time.
         gmailbox.todo("t2");
-        QTRY_COMPARE(finished.count(), 2);
+        QTRY_COMPARE(finished.count(), 3);
         QCOMPARE(labels.value("Mail Deck"), QString("L1"));
         QCOMPARE(labels.value("Mail Deck/To do"), QString("L2"));
         QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t2/modify").value("addLabelIds").toArray(), QJsonArray{"L2"});
         QCOMPARE(body("POST", "/gmail/v1/users/me/threads/t2/modify").value("removeLabelIds").toArray(), QJsonArray{"INBOX"});
 
         gmailbox.remind("t2", wednesday(13));
-        QTRY_COMPARE(finished.count(), 3);
+        QTRY_COMPARE(finished.count(), 4);
         QVERIFY(labels.contains("Mail Deck/Remind/2026-12-02 1300"));
 
         // Undo takes off the deck's labels.
         gmailbox.restore("t2");
-        QTRY_COMPARE(finished.count(), 4);
+        QTRY_COMPARE(finished.count(), 5);
         const QJsonObject restored = body("POST", "/gmail/v1/users/me/threads/t2/modify");
         QCOMPARE(restored.value("addLabelIds").toArray(), (QJsonArray{"INBOX", "UNREAD"}));
         QVERIFY(restored.value("removeLabelIds").toArray().contains("L2"));
         QVERIFY(restored.value("removeLabelIds").toArray().contains("L_later"));
 
         gmailbox.reply("t1", "Thanks!");
-        QTRY_COMPARE(finished.count(), 5);
+        QTRY_COMPARE(finished.count(), 6);
         QVERIFY(finished.last().at(1).toString().isEmpty());
         const QJsonObject sent = body("POST", "/gmail/v1/users/me/messages/send");
         QCOMPARE(sent.value("threadId").toString(), QString("t1"));
@@ -859,7 +970,7 @@ private slots:
 
         // An error from Gmail comes back as the change's error.
         gmailbox.archive("gone");
-        QTRY_COMPARE(finished.count(), 6);
+        QTRY_COMPARE(finished.count(), 7);
         QCOMPARE(finished.last().at(1).toString(), QString("Requested entity was not found."));
     }
 
@@ -1086,17 +1197,41 @@ private slots:
         QTRY_COMPARE(status->property("text").toString(), QString("6 unread"));
         auto *list = item(window->contentItem(), "list");
 
-        // Down, then E archives the second thread; Z brings it back.
+        // Down, then A archives the second thread; Z brings it back.
         const QString second = backend.idAt(1);
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(list->property("currentIndex").toInt(), 1);
-        QTest::keyClick(window, Qt::Key_E);
+        QTest::keyClick(window, Qt::Key_A);
         QCOMPARE(backend.count(), 5);
         QCOMPARE(backend.rowOf(second), -1);
         auto *toast = item(window->contentItem(), "toast");
         QTRY_VERIFY(toast->isVisible());
         QTest::keyClick(window, Qt::Key_Z);
         QCOMPARE(backend.rowOf(second), 1);
+
+        // Space reads it in place of the list, Space again goes back.
+        auto *reader = item(window->contentItem(), "reader");
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(reader->isVisible());
+        QVERIFY(!list->isVisible());
+        QTRY_COMPARE(backend.previewMessages().size(), 1);
+        QVERIFY(backend.previewMessages().first().toMap().value("body").toString().contains("lunch menu"));
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(!reader->isVisible());
+        QVERIFY(list->isVisible());
+
+        // R, even while reading, marks it read, leaving it in the inbox, and
+        // puts the list back; Z again.
+        QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(reader->isVisible());
+        QTest::keyClick(window, Qt::Key_R);
+        QVERIFY(!reader->isVisible());
+        QCOMPARE(backend.rowOf(second), -1);
+        QTRY_VERIFY(mailbox.isRead(second));
+        QVERIFY(mailbox.inbox().contains(second));
+        QTest::keyClick(window, Qt::Key_Z);
+        QCOMPARE(backend.rowOf(second), 1);
+        QTRY_VERIFY(!mailbox.isRead(second));
 
         // S shows when it can come back; 1 picks the soonest.
         auto *remind = item(window->contentItem(), "remindPanel");
@@ -1134,7 +1269,7 @@ private slots:
 
         // Clearing the inbox says so.
         while (backend.count() > 0)
-            QTest::keyClick(window, Qt::Key_E);
+            QTest::keyClick(window, Qt::Key_A);
         QTRY_COMPARE(status->property("text").toString(), QString("0 unread"));
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));

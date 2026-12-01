@@ -4,7 +4,8 @@
 
 Unread Gmail as an overlay on [Omarchy](https://omarchy.org), in the style of
 Repo Deck and Claude Deck. Press a key and the unread threads in your inbox
-appear as large rows. Deal with each one on the spot (archive it, move it to
+appear as large rows. Read one where it is if the subject isn't enough,
+then deal with it on the spot (archive it, mark it read, move it to
 To do, have it come back later, or send a short reply) and the deck goes away
 again. Anything longer opens in Gmail.
 
@@ -19,18 +20,29 @@ makes your terminals.
 | Key             | Action                                  |
 | --------------- | --------------------------------------- |
 | `↑` `↓` / `J` `K` | Move between threads                  |
-| `E` / `Space`   | Done: archive it                        |
+| `Space`         | Read it here, or back to the list       |
+| `A`             | Archive                                 |
+| `R`             | Mark as read: keep it in the inbox      |
 | `T`             | To do                                   |
 | `S`             | Remind: bring it back later             |
 | `Enter`         | Reply (Enter sends, Shift+Enter for a new line) |
 | `O`             | Open in Gmail                           |
 | `Z`             | Undo                                    |
-| `R`             | Check for mail                          |
+| `Ctrl+R` / `F5` | Check for mail                          |
 | `?`             | Show or hide the shortcuts              |
 | `Q` / `Esc`     | Close the deck                          |
 
-On a touchscreen, swipe a thread right for Done or left for To do, or tap it
+On a touchscreen, swipe a thread right to archive it or left for To do, or tap it
 and use the buttons along the bottom.
+
+## Reading
+
+`Space` shows the selected thread's messages in place of the list, newest
+first, as plain text: no images, formatting or attachments, and the quoted
+history under each reply left out. `↑` `↓` and `PgUp` `PgDn` scroll, `J` `K`
+move on to the next thread, and any action works as it does from the list,
+then puts the list back. Reading a thread here leaves it unread in Gmail;
+`R` marks it read. Anything that needs the full message opens in Gmail with `O`.
 
 ## Remind
 
@@ -73,7 +85,8 @@ What each action does in Gmail:
 
 | Action  | In Gmail                                                     |
 | ------- | ------------------------------------------------------------ |
-| Done    | Archived and marked read                                     |
+| Archive | Archived and marked read                                     |
+| Mark as read | Marked read, left in the inbox                          |
 | To do   | Labelled `Mail Deck/To do`, out of the inbox, left unread    |
 | Remind  | Labelled `Mail Deck/Remind/<date time>`, out of the inbox    |
 | Reply   | Sent to everyone on the thread, in the thread, then archived |

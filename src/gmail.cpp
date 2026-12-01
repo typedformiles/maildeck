@@ -4,6 +4,8 @@
 #include <QJsonDocument>
 #include <QNetworkReply>
 #include <QRegularExpression>
+#include <QStringDecoder>
+#include <QTextDocument>
 #include <QUrlQuery>
 #include <memory>
 
@@ -48,6 +50,48 @@ QByteArray encodeAddresses(const QList<Address> &addresses) {
         }
     }
     return parts.join(", ");
+}
+
+QString partHeader(const QJsonObject &part, const QString &name) {
+    for (const QJsonValue &value : part.value("headers").toArray()) {
+        const QJsonObject h = value.toObject();
+        if (h.value("name").toString().compare(name, Qt::CaseInsensitive) == 0)
+            return h.value("value").toString();
+    }
+    return {};
+}
+
+// The first part of this MIME type that isn't an attachment, depth first.
+QJsonObject findPart(const QJsonObject &part, const QString &mimeType) {
+    if (part.value("mimeType").toString().compare(mimeType, Qt::CaseInsensitive) == 0 &&
+        part.value("filename").toString().isEmpty() && part.value("body").toObject().contains("data"))
+        return part;
+    for (const QJsonValue &child : part.value("parts").toArray())
+        if (const QJsonObject found = findPart(child.toObject(), mimeType); !found.isEmpty())
+            return found;
+    return {};
+}
+
+// A part's text, in the charset its Content-Type names (UTF-8 otherwise).
+QString partText(const QJsonObject &part) {
+    const QByteArray data = QByteArray::fromBase64(part.value("body").toObject().value("data").toString().toLatin1(),
+                                                   QByteArray::Base64UrlEncoding);
+    static const QRegularExpression charsetParam(R"(charset\s*=\s*"?([^";\s]+))",
+                                                 QRegularExpression::CaseInsensitiveOption);
+    const QString charset = charsetParam.match(partHeader(part, "Content-Type")).captured(1);
+    QStringDecoder decoder(charset.isEmpty() ? QStringLiteral("UTF-8") : charset);
+    if (!decoder.isValid())
+        decoder = QStringDecoder(QStringDecoder::Utf8);
+    return decoder.decode(data);
+}
+
+// Blank lines at most two in a row, no trailing spaces, nothing at either end.
+QString tidy(QString text) {
+    text.replace("\r\n", "\n").replace('\r', '\n');
+    static const QRegularExpression trailing("[ \t]+\n");
+    static const QRegularExpression blanks("\n{3,}");
+    text.replace(trailing, "\n").replace(blanks, "\n\n");
+    return text.trimmed();
 }
 
 bool sameEmail(const QString &a, const QString &b) {
@@ -156,6 +200,86 @@ MailThread threadFromJson(const QJsonObject &thread) {
     t.sentFirst = first.value("labelIds").toArray().contains(QJsonValue("SENT"));
     t.received = QDateTime::fromMSecsSinceEpoch(newest.value("internalDate").toString().toLongLong());
     return t;
+}
+
+QString htmlToText(const QString &html) {
+    // Images and stylesheets stay out: nothing is fetched to show a message.
+    static const QRegularExpression fetched(R"(<(img|link|image|video|audio|source|iframe|object)\b[^>]*>)",
+                                            QRegularExpression::CaseInsensitiveOption);
+    QString clean = html;
+    clean.remove(fetched);
+    QTextDocument document;
+    document.setHtml(clean);
+    QString text = document.toPlainText();
+    text.remove(QChar::ObjectReplacementCharacter).replace(QChar::Nbsp, ' ');
+    return tidy(text);
+}
+
+QString withoutQuote(const QString &text) {
+    QStringList lines = tidy(text).split('\n');
+    // Outlook puts the earlier message under a rule or "Original Message".
+    static const QRegularExpression outlook(R"(^\s*(-{3,}\s*Original Message\s*-{3,}|_{10,})\s*$)",
+                                            QRegularExpression::CaseInsensitiveOption);
+    for (int i = 1; i < lines.size(); ++i) {
+        if (outlook.match(lines[i]).hasMatch()) {
+            lines = lines.mid(0, i);
+            break;
+        }
+    }
+    // Most others quote it with ">" at the end, under "On … wrote:".
+    auto blankOrQuoted = [](const QString &line) {
+        const QString t = line.trimmed();
+        return t.isEmpty() || t.startsWith('>');
+    };
+    int end = int(lines.size());
+    while (end > 0 && blankOrQuoted(lines[end - 1]))
+        --end;
+    if (end < lines.size() && end > 0) {
+        if (lines[end - 1].trimmed().endsWith("wrote:")) {
+            --end;
+            // Mail apps wrap a long attribution: "On Tue, … Ann" / "<ann@x> wrote:".
+            if (end > 0 && !lines[end].trimmed().startsWith("On ") && lines[end - 1].trimmed().startsWith("On "))
+                --end;
+        }
+        lines = lines.mid(0, end);
+    }
+    const QString own = tidy(lines.join('\n'));
+    return own.isEmpty() ? tidy(text) : own;
+}
+
+QList<MailMessage> messagesFromJson(const QJsonObject &thread) {
+    QList<MailMessage> messages;
+    for (const QJsonValue &value : thread.value("messages").toArray()) {
+        const QJsonObject message = value.toObject();
+        const QJsonArray labels = message.value("labelIds").toArray();
+        if (labels.contains(QJsonValue("TRASH")) || labels.contains(QJsonValue("SPAM")) ||
+            labels.contains(QJsonValue("DRAFT")))
+            continue;
+        MailMessage m;
+        const QList<Address> from = parseAddresses(header(message, "From"));
+        if (!from.isEmpty()) {
+            m.sender = from.first().name.isEmpty() ? from.first().email : from.first().name;
+            m.address = from.first().email;
+        }
+        m.received = QDateTime::fromMSecsSinceEpoch(message.value("internalDate").toString().toLongLong());
+        const QJsonObject payload = message.value("payload").toObject();
+        if (const QJsonObject plain = findPart(payload, "text/plain"); !plain.isEmpty()) {
+            m.body = withoutQuote(partText(plain));
+        } else if (const QJsonObject html = findPart(payload, "text/html"); !html.isEmpty()) {
+            // Gmail, Outlook and Apple Mail mark where the quoted history starts.
+            QString source = partText(html);
+            static const QRegularExpression quoteStart(
+                R"re(<(div|blockquote)\b[^>]*(class="[^"]*gmail_quote|id="(divRplyFwdMsg|appendonsend)"|type="cite"))re",
+                QRegularExpression::CaseInsensitiveOption);
+            const auto quote = quoteStart.match(source);
+            const QString own = quote.hasMatch() ? htmlToText(source.left(quote.capturedStart())) : QString();
+            m.body = own.isEmpty() ? htmlToText(source) : own;
+        }
+        if (m.body.isEmpty())
+            m.body = decodeEntities(message.value("snippet").toString());
+        messages << m;
+    }
+    return messages;
 }
 
 ReplyContext replyContext(const QJsonObject &thread, const QString &me) {
@@ -498,6 +622,12 @@ void GmailMailbox::listInbox() {
     });
 }
 
+void GmailMailbox::fetchMessages(const QString &thread) {
+    call("GET", "threads/" + thread + "?format=full", {}, [this, thread](const QJsonObject &json, const QString &error) {
+        emit messagesFetched(thread, error.isEmpty() ? gmail::messagesFromJson(json) : QList<MailMessage>{}, error);
+    });
+}
+
 void GmailMailbox::search(const QString &query, int max,
                           std::function<void(const QList<MailThread> &, const QString &)> done) {
     const QString q = QString::fromLatin1(QUrl::toPercentEncoding(query));
@@ -556,6 +686,10 @@ void GmailMailbox::modify(const QString &thread, const QStringList &add, const Q
 
 int GmailMailbox::archive(const QString &thread) {
     return change([=, this](auto finish) { modify(thread, {}, {"INBOX", "UNREAD"}, finish); });
+}
+
+int GmailMailbox::markRead(const QString &thread) {
+    return change([=, this](auto finish) { modify(thread, {}, {"UNREAD"}, finish); });
 }
 
 int GmailMailbox::todo(const QString &thread) {

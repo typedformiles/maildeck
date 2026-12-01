@@ -26,6 +26,12 @@ void FakeMailbox::fillWithSamples(const QDateTime &now) {
         thread("t6", "Billing", "billing@tailspin.example", "Your November invoice is ready",
                "Invoice INV-2026-1184 for your subscription is now available to download.", 1500),
     });
+    m_bodies.insert("t1", "Hi,\n\nI've put the draft in the shared folder. Could you add your comments by Thursday so "
+                          "we can lock it before the offsite?\n\nThe parts I'd most like your eyes on:\n\n"
+                          "- the hiring plan for the platform team\n- whether the mobile launch moves to Q2\n"
+                          "- the budget line for the new analytics tool\n\nAnything else is a bonus.\n\nThanks,\nPriya");
+    m_bodies.insert("t2", "Are you free Tuesday or Wednesday? There's a new place near the station I've been wanting "
+                          "to try. They do a good lunch menu and it's never too busy before 12:30.\n\nMarco");
 }
 
 void FakeMailbox::setInbox(const QList<MailThread> &threads) {
@@ -60,10 +66,22 @@ void FakeMailbox::fetch() {
         }
         QList<MailThread> threads;
         for (const QString &id : m_inbox)
-            threads << m_threads.value(id);
+            if (!m_read.contains(id))
+                threads << m_threads.value(id);
         std::sort(threads.begin(), threads.end(),
                   [](const MailThread &a, const MailThread &b) { return a.received > b.received; });
         emit fetched(threads);
+    });
+}
+
+void FakeMailbox::fetchMessages(const QString &thread) {
+    const QString failure = std::exchange(m_failNext, QString());
+    later([this, thread, failure] {
+        const MailThread t = m_threads.value(thread);
+        QList<MailMessage> messages;
+        if (failure.isEmpty())
+            messages << MailMessage{t.sender, t.address, t.received, m_bodies.value(thread, t.snippet)};
+        emit messagesFetched(thread, messages, failure);
     });
 }
 
@@ -84,6 +102,10 @@ void FakeMailbox::takeOutOfInbox(const QString &thread) {
 
 int FakeMailbox::archive(const QString &thread) {
     return change([this, thread] { takeOutOfInbox(thread); });
+}
+
+int FakeMailbox::markRead(const QString &thread) {
+    return change([this, thread] { m_read << thread; });
 }
 
 int FakeMailbox::todo(const QString &thread) {
@@ -113,6 +135,7 @@ int FakeMailbox::restore(const QString &thread) {
         for (QStringList &threads : m_labels)
             threads.removeAll(thread);
         m_reminders.remove(thread);
+        m_read.remove(thread);
         if (!m_inbox.contains(thread))
             m_inbox << thread;
     });

@@ -32,6 +32,9 @@ ApplicationWindow {
     readonly property int current: list.currentIndex
     readonly property bool hasCurrent: current >= 0 && current < backend.count
     readonly property ThreadRow selected: list.currentItem as ThreadRow
+    // The selected thread's messages shown in place of the list, to read
+    // before deciding. Acting on the thread puts the list back.
+    property bool reading: false
     property bool wasActive: false
     property double now: Date.now()
 
@@ -43,6 +46,20 @@ ApplicationWindow {
         if (backend.count > 0)
             list.currentIndex = Math.max(0, Math.min(backend.count - 1, list.currentIndex + step))
     }
+    function startReading() {
+        if (!hasCurrent)
+            return
+        backend.preview(current)
+        reader.contentY = 0
+        reading = true
+    }
+    // An action on the selected thread, from the list or while reading it.
+    function archive() { if (hasCurrent) { reading = false; backend.archive(current) } }
+    function markRead() { if (hasCurrent) { reading = false; backend.markRead(current) } }
+    function todo() { if (hasCurrent) { reading = false; backend.todo(current) } }
+    function scrollReader(step) {
+        reader.contentY = Math.max(0, Math.min(reader.contentHeight - reader.height, reader.contentY + step))
+    }
     function startReply() {
         if (!hasCurrent)
             return
@@ -53,6 +70,7 @@ ApplicationWindow {
     function sendReply() {
         if (replyField.text.trim() === "")
             return
+        reading = false
         backend.reply(current, replyField.text)
         replyField.text = ""
         mode = "list"
@@ -65,6 +83,7 @@ ApplicationWindow {
     }
     function chooseRemind(n) {
         if (n < backend.remindOptions.length) {
+            reading = false
             backend.remind(current, backend.remindOptions[n].key)
             mode = "list"
         }
@@ -127,6 +146,9 @@ ApplicationWindow {
     // A hidden reply field would keep the keyboard and swallow every
     // single-key shortcut, so the list takes it back.
     onModeChanged: if (mode !== "reply") list.forceActiveFocus()
+    // J and K while reading move on to the next thread's messages.
+    onCurrentChanged: if (reading && hasCurrent) startReading()
+    onHasCurrentChanged: if (!hasCurrent) reading = false
 
     // Relative times move on while the deck is in front, and only then.
     Timer { interval: 30000; repeat: true; running: win.active; onTriggered: win.now = Date.now() }
@@ -140,18 +162,21 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { sequence: "Down"; enabled: win.listing; onActivated: win.move(1) }
+    Shortcut { sequence: "Down"; enabled: win.listing; onActivated: win.reading ? win.scrollReader(80) : win.move(1) }
     Shortcut { sequence: "J"; enabled: win.listing; onActivated: win.move(1) }
-    Shortcut { sequence: "Up"; enabled: win.listing; onActivated: win.move(-1) }
+    Shortcut { sequence: "Up"; enabled: win.listing; onActivated: win.reading ? win.scrollReader(-80) : win.move(-1) }
     Shortcut { sequence: "K"; enabled: win.listing; onActivated: win.move(-1) }
-    Shortcut { sequence: "E"; enabled: win.listing && win.hasCurrent; onActivated: backend.done(win.current) }
-    Shortcut { sequence: "Space"; enabled: win.listing && win.hasCurrent; onActivated: backend.done(win.current) }
-    Shortcut { sequence: "T"; enabled: win.listing && win.hasCurrent; onActivated: backend.todo(win.current) }
+    Shortcut { sequence: "PgDown"; enabled: win.listing && win.reading; onActivated: win.scrollReader(reader.height * 0.9) }
+    Shortcut { sequence: "PgUp"; enabled: win.listing && win.reading; onActivated: win.scrollReader(-reader.height * 0.9) }
+    Shortcut { sequence: "Space"; enabled: win.listing && win.hasCurrent; onActivated: win.reading ? win.reading = false : win.startReading() }
+    Shortcut { sequence: "A"; enabled: win.listing && win.hasCurrent; onActivated: win.archive() }
+    Shortcut { sequence: "R"; enabled: win.listing && win.hasCurrent; onActivated: win.markRead() }
+    Shortcut { sequence: "T"; enabled: win.listing && win.hasCurrent; onActivated: win.todo() }
     Shortcut { sequence: "S"; enabled: win.listing && win.hasCurrent; onActivated: win.startRemind() }
     Shortcut { sequence: "Return"; enabled: win.listing && win.hasCurrent; onActivated: win.startReply() }
     Shortcut { sequence: "Enter"; enabled: win.listing && win.hasCurrent; onActivated: win.startReply() }
     Shortcut { sequence: "O"; enabled: win.listing && win.hasCurrent; onActivated: backend.open(win.current) }
-    Shortcut { sequence: "R"; enabled: win.listing; onActivated: backend.refresh() }
+    Shortcut { sequences: ["Ctrl+R", "F5"]; enabled: win.listing; onActivated: backend.refresh() }
     Shortcut { sequence: "Z"; enabled: win.listing && backend.canUndo; onActivated: backend.undo() }
     Shortcut { sequences: [StandardKey.Undo]; enabled: win.listing && backend.canUndo; onActivated: backend.undo() }
     Shortcut { sequence: "?"; enabled: win.listing || win.mode === "help"; onActivated: win.mode = win.listing ? "help" : "list" }
@@ -163,7 +188,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Escape"
-        onActivated: win.listing ? win.closeDeck() : win.mode = "list"
+        onActivated: win.listing ? (win.reading ? win.reading = false : win.closeDeck()) : win.mode = "list"
     }
     // The Remind choices, by number.
     Shortcut { sequence: "1"; enabled: win.mode === "remind"; onActivated: win.chooseRemind(0) }
@@ -277,6 +302,7 @@ ApplicationWindow {
                     id: list
                     objectName: "list"
                     anchors.fill: parent
+                    visible: !win.reading
                     clip: true
                     model: backend
                     currentIndex: 0
@@ -288,11 +314,98 @@ ApplicationWindow {
                         current: ListView.isCurrentItem
                         age: win.age(received)
                         onTapped: list.currentIndex = index
-                        onSwipedRight: backend.done(index)
+                        onSwipedRight: backend.archive(index)
                         onSwipedLeft: backend.todo(index)
                     }
 
                     ScrollBar.vertical: ScrollBar {}
+                }
+
+                // The selected thread's messages as plain text, newest first.
+                Flickable {
+                    id: reader
+                    objectName: "reader"
+                    anchors.fill: parent
+                    visible: win.reading
+                    clip: true
+                    contentWidth: width
+                    contentHeight: readerColumn.implicitHeight + 24
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar {}
+
+                    ColumnLayout {
+                        id: readerColumn
+                        x: 26
+                        y: 12
+                        width: reader.width - 52
+                        spacing: 10
+
+                        Label {
+                            text: win.selected ? win.selected.subject : ""
+                            color: theme.foreground
+                            font.pixelSize: 20
+                            font.bold: true
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                        }
+                        Label {
+                            visible: backend.previewLoading || backend.previewProblem !== ""
+                            text: backend.previewLoading ? qsTr("Fetching the message…")
+                                                         : qsTr("Couldn't fetch the message: %1").arg(backend.previewProblem)
+                            color: backend.previewLoading ? Qt.alpha(theme.foreground, 0.6) : theme.colors.red
+                            font.pixelSize: 15
+                            wrapMode: Text.Wrap
+                            Layout.fillWidth: true
+                        }
+                        Repeater {
+                            model: backend.previewLoading ? [] : backend.previewMessages
+                            ColumnLayout {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Layout.topMargin: 10
+                                spacing: 8
+
+                                Rectangle {
+                                    visible: index > 0
+                                    color: Qt.alpha(theme.foreground, 0.15)
+                                    implicitHeight: 1
+                                    Layout.fillWidth: true
+                                    Layout.bottomMargin: 10
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    Label {
+                                        text: modelData.sender
+                                        color: theme.foreground
+                                        font.pixelSize: 16
+                                        font.bold: true
+                                        elide: Text.ElideRight
+                                        textFormat: Text.PlainText
+                                        Layout.fillWidth: true
+                                    }
+                                    Label {
+                                        text: win.age(modelData.received)
+                                        color: Qt.alpha(theme.foreground, 0.6)
+                                        font.pixelSize: 14
+                                    }
+                                }
+                                // Plain text only: nothing in a message is
+                                // read as markup, and nothing is fetched.
+                                Label {
+                                    text: modelData.body
+                                    color: theme.foreground
+                                    font.pixelSize: 15
+                                    lineHeight: 1.2
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // An empty inbox says so.
@@ -322,8 +435,9 @@ ApplicationWindow {
 
                 Repeater {
                     model: [
-                        { name: qsTr("Done"), key: "E", act: () => backend.done(win.current) },
-                        { name: qsTr("To do"), key: "T", act: () => backend.todo(win.current) },
+                        { name: qsTr("Archive"), key: "A", act: () => win.archive() },
+                        { name: qsTr("Mark read"), key: "R", act: () => win.markRead() },
+                        { name: qsTr("To do"), key: "T", act: () => win.todo() },
                         { name: qsTr("Remind"), key: "S", act: () => win.startRemind() },
                         { name: qsTr("Reply"), key: "↵", act: () => win.startReply() },
                         { name: qsTr("Open"), key: "O", act: () => backend.open(win.current) }
@@ -518,7 +632,8 @@ ApplicationWindow {
                 Label {
                     text: {
                         switch (backend.lastAction) {
-                        case "done": return qsTr("Archived")
+                        case "archive": return qsTr("Archived")
+                        case "read": return qsTr("Marked as read")
                         case "todo": return qsTr("Moved to To do")
                         case "remind":
                             return isNaN(backend.lastWhen.getTime()) ? qsTr("Moved to Someday")
@@ -653,13 +768,15 @@ ApplicationWindow {
                     Repeater {
                         model: [
                             { keys: "↑ ↓  J K", what: qsTr("Move between threads") },
-                            { keys: "E / Space", what: qsTr("Done: archive it") },
+                            { keys: "Space", what: qsTr("Read it here, or back to the list") },
+                            { keys: "A", what: qsTr("Archive") },
+                            { keys: "R", what: qsTr("Mark as read: keep it in the inbox") },
                             { keys: "T", what: qsTr("To do") },
                             { keys: "S", what: qsTr("Remind: bring it back later") },
                             { keys: "Enter", what: qsTr("Reply") },
                             { keys: "O", what: qsTr("Open in Gmail") },
                             { keys: "Z", what: qsTr("Undo") },
-                            { keys: "R", what: qsTr("Check for mail") },
+                            { keys: "Ctrl+R", what: qsTr("Check for mail") },
                             { keys: "?", what: qsTr("Show or hide the shortcuts") },
                             { keys: "Q / Esc", what: qsTr("Close the deck") }
                         ]
@@ -684,7 +801,7 @@ ApplicationWindow {
                         }
                     }
                     Label {
-                        text: qsTr("Swipe a thread right for Done, left for To do.")
+                        text: qsTr("Swipe a thread right to archive it, left for To do.")
                         color: Qt.alpha(theme.foreground, 0.6)
                         font.pixelSize: 14
                         wrapMode: Text.Wrap

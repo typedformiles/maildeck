@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <functional>
 
@@ -27,7 +28,9 @@ public:
     QString account() const override { return m_account; }
 
     void fetch() override;
+    void fetchMessages(const QString &thread) override;
     int archive(const QString &thread) override;
+    int markRead(const QString &thread) override;
     int todo(const QString &thread) override;
     int remind(const QString &thread, const QDateTime &when) override;
     int reply(const QString &thread, const QString &text) override;
@@ -36,6 +39,7 @@ public:
 
     // What the tests check.
     QStringList inbox() const;
+    bool isRead(const QString &thread) const { return m_read.contains(thread); }
     QStringList label(const QString &name) const { return m_labels.value(name); }
     QDateTime reminder(const QString &thread) const { return m_reminders.value(thread); }
     QStringList sent() const { return m_sent; }
@@ -53,6 +57,9 @@ private:
     QString m_account = "ready";
     QHash<QString, MailThread> m_threads;
     QStringList m_inbox, m_sent;
+    // In the inbox but read, so not listed.
+    QSet<QString> m_read;
     QHash<QString, QStringList> m_labels;
     QHash<QString, QDateTime> m_reminders;
+    QHash<QString, QString> m_bodies;
 };

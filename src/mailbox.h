@@ -22,6 +22,14 @@ struct MailThread {
     bool sentFirst = false;
 };
 
+// One message in a thread, as text, for reading in the deck.
+struct MailMessage {
+    QString sender;
+    QString address;
+    QDateTime received;
+    QString body;
+};
+
 // Where the mail lives. Gmail in use, a fake in the tests and the demo. Every
 // call answers later, by signal, so nothing waits on the network on the GUI
 // thread. A change returns a request number that `finished` reports, with an
@@ -36,7 +44,13 @@ public:
     // reminders that have come due.
     virtual void fetch() = 0;
 
+    // A thread's messages as text, oldest first, answered by `messagesFetched`.
+    // Reading them leaves the thread unread.
+    virtual void fetchMessages(const QString &thread) = 0;
+
     virtual int archive(const QString &thread) = 0;
+    // Marks the thread read and leaves it in the inbox.
+    virtual int markRead(const QString &thread) = 0;
     // Labels the thread To do and takes it out of the inbox.
     virtual int todo(const QString &thread) = 0;
     // Takes the thread out of the inbox until `when`; an invalid `when` is Someday.
@@ -63,4 +77,5 @@ signals:
     void fetched(const QList<MailThread> &threads);
     void fetchFailed(const QString &error);
     void finished(int request, const QString &error);
+    void messagesFetched(const QString &thread, const QList<MailMessage> &messages, const QString &error);
 };

@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// One unread thread. Tap to select it; swipe right for Done, left for To do.
+// One unread thread. Tap to select it; swipe right to archive, left for To do.
 Item {
     id: row
 
@@ -39,7 +39,7 @@ Item {
             anchors.left: parent.left
             anchors.leftMargin: 24
             visible: content.x > 0
-            text: qsTr("Done")
+            text: qsTr("Archive")
             color: theme.foreground
             font.pixelSize: 18
             font.bold: true

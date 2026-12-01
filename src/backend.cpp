@@ -19,6 +19,7 @@ Backend::Backend(Mailbox *mailbox, const Schedule &schedule, const QString &cach
         setProblem(tr("Couldn't check Gmail: %1").arg(error));
     });
     connect(m_mailbox, &Mailbox::finished, this, &Backend::onFinished);
+    connect(m_mailbox, &Mailbox::messagesFetched, this, &Backend::onMessagesFetched);
     connect(m_mailbox, &Mailbox::accountFailed, this, &Backend::setProblem);
     connect(m_mailbox, &Mailbox::accountChanged, this, [this] {
         emit accountChanged();
@@ -86,8 +87,12 @@ void Backend::refresh() {
     m_mailbox->fetch();
 }
 
-void Backend::done(int row) {
-    act(row, "done");
+void Backend::archive(int row) {
+    act(row, "archive");
+}
+
+void Backend::markRead(int row) {
+    act(row, "read");
 }
 
 void Backend::todo(int row) {
@@ -117,6 +122,34 @@ void Backend::open(int row) {
     emit opened();
 }
 
+void Backend::preview(int row) {
+    if (row < 0 || row >= count())
+        return;
+    m_previewThread = m_threads.at(row).id;
+    m_previewProblem.clear();
+    m_previewLoading = !m_previews.contains(m_previewThread);
+    if (m_previewLoading)
+        m_mailbox->fetchMessages(m_previewThread);
+    emit previewChanged();
+}
+
+void Backend::onMessagesFetched(const QString &thread, const QList<MailMessage> &messages, const QString &error) {
+    if (error.isEmpty()) {
+        QVariantList list;
+        for (const MailMessage &m : messages)
+            list.prepend(QVariantMap{{"sender", m.sender.isEmpty() ? m.address : m.sender},
+                                     {"address", m.address},
+                                     {"received", m.received},
+                                     {"body", m.body}});
+        m_previews.insert(thread, list);
+    }
+    if (thread != m_previewThread)
+        return;
+    m_previewLoading = false;
+    m_previewProblem = error;
+    emit previewChanged();
+}
+
 void Backend::act(int row, const QString &kind, const QDateTime &when, const QString &text) {
     if (row < 0 || row >= count())
         return;
@@ -134,8 +167,10 @@ void Backend::act(int row, const QString &kind, const QDateTime &when, const QSt
         const int serial = change.serial;
         connect(change.sendTimer.get(), &QTimer::timeout, this, [this, serial] { send(serial); });
         change.sendTimer->start(m_replyDelay);
-    } else if (kind == "done") {
+    } else if (kind == "archive") {
         track(m_mailbox->archive(id), id);
+    } else if (kind == "read") {
+        track(m_mailbox->markRead(id), id);
     } else if (kind == "todo") {
         track(m_mailbox->todo(id), id);
     } else if (kind == "remind") {
