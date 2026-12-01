@@ -37,6 +37,8 @@ and use the buttons along the bottom.
 
 ## Reading
 
+![Mail Deck showing a thread's message as plain text](screenshot-reading.png)
+
 `Space` shows the selected thread's messages in place of the list, newest
 first, as plain text: no images, formatting or attachments, and the quoted
 history under each reply left out. `↑` `↓` and `PgUp` `PgDn` scroll, `J` `K`
