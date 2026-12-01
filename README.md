@@ -50,6 +50,8 @@ then puts the list back. Reading a thread here leaves it unread in Gmail;
 
 ## Remind
 
+![Mail Deck open over an empty Omarchy workspace, offering to bring a thread back later today, this evening, tomorrow, next week or someday](screenshot-remind.png)
+
 Gmail's own snooze isn't available to other apps, so Remind labels the thread
 with the time it should come back (`Mail Deck/Remind/2026-12-02 1300`) and
 takes it out of the inbox. Each time the deck opens, it puts every thread
