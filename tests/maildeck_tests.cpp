@@ -359,7 +359,7 @@ private slots:
         QVERIFY(backend.previewLoading());
         QTRY_VERIFY(!backend.previewLoading());
         QCOMPARE(backend.previewMessages().size(), 1);
-        QVERIFY(backend.previewMessages().first().toMap().value("body").toString().contains("hiring plan"));
+        QVERIFY(backend.previewMessages().first().toMap().value("body").toString().contains("need a break"));
         // Reading leaves it unread.
         QVERIFY(!mailbox.isRead(backend.idAt(0)));
 
@@ -494,7 +494,7 @@ private slots:
         Backend backend(&empty, {}, cache);
         QCOMPARE(backend.count(), 6);
         QCOMPARE(backend.data(backend.index(0), Backend::SubjectRole).toString(),
-                 QString("Q1 roadmap: comments by Thursday?"));
+                 QString("My resignation"));
     }
 
     void openingAThreadStepsAside() {

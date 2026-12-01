@@ -12,9 +12,8 @@ void FakeMailbox::fillWithSamples(const QDateTime &now) {
     };
     // Made-up people and companies only: this is what screenshots show.
     setInbox({
-        thread("t1", "Priya Shah", "priya@northwind.example", "Q1 roadmap: comments by Thursday?",
-               "I've put the draft in the shared folder. Could you add your comments by Thursday so we can lock it "
-               "before the offsite?", 12, 3),
+        thread("t1", "Priya Shah", "priya@northwind.example", "My resignation",
+               "Please accept this as my notice. After every AI demo going, I need a break.", 12),
         thread("t2", "Marco Rossi", "marco@fabrikam.example", "Lunch next week?",
                "Are you free Tuesday or Wednesday? There's a new place near the station I've been wanting to try.", 48),
         thread("t3", "Dana Kim", "dana.kim@contoso.example", "Contract redlines attached",
@@ -26,10 +25,13 @@ void FakeMailbox::fillWithSamples(const QDateTime &now) {
         thread("t6", "Billing", "billing@tailspin.example", "Your November invoice is ready",
                "Invoice INV-2026-1184 for your subscription is now available to download.", 1500),
     });
-    m_bodies.insert("t1", "Hi,\n\nI've put the draft in the shared folder. Could you add your comments by Thursday so "
-                          "we can lock it before the offsite?\n\nThe parts I'd most like your eyes on:\n\n"
-                          "- the hiring plan for the platform team\n- whether the mobile launch moves to Q2\n"
-                          "- the budget line for the new analytics tool\n\nAnything else is a bonus.\n\nThanks,\nPriya");
+    m_bodies.insert("t1", "Hi,\n\nPlease accept this as my notice.\n\nYou'll know me from such emails as \"Q1 roadmap: "
+                          "comments by Thursday?\" and \"Quick sync before the offsite?\". Since then I've been in every AI "
+                          "demo going: summarised in Slack, chased in CRMs, drafted for, replied to and triaged by "
+                          "assistants I've never met. Last week I was in fourteen product launches, three of them at "
+                          "once.\n\nI'm overworked and I need a break. I'm going somewhere without Wi-Fi to read a "
+                          "paper book and lock nothing by Thursday.\n\nDana has kindly agreed to send the example "
+                          "emails while I'm gone.\n\nThanks for everything,\nPriya\n\nP.S. Please don't circle back.");
     m_bodies.insert("t2", "Are you free Tuesday or Wednesday? There's a new place near the station I've been wanting "
                           "to try. They do a good lunch menu and it's never too busy before 12:30.\n\nMarco");
 }

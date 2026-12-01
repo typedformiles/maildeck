@@ -1,6 +1,6 @@
 # Mail Deck
 
-![Mail Deck showing six unread threads](screenshot.png)
+![Mail Deck open over an empty Omarchy workspace, showing six unread threads](screenshot.png)
 
 Unread Gmail as an overlay on [Omarchy](https://omarchy.org), in the style of
 Repo Deck and Claude Deck. Press a key and the unread threads in your inbox
@@ -37,7 +37,7 @@ and use the buttons along the bottom.
 
 ## Reading
 
-![Mail Deck showing a thread's message as plain text](screenshot-reading.png)
+![Mail Deck open over an empty Omarchy workspace, showing a message as plain text](screenshot-reading.png)
 
 `Space` shows the selected thread's messages in place of the list, newest
 first, as plain text: no images, formatting or attachments, and the quoted
