@@ -1,6 +1,6 @@
 # Mail Deck
 
-![Mail Deck open over an empty Omarchy workspace, showing six unread threads](screenshot.png)
+![Pressing Super+Shift+E on an empty Omarchy workspace opens Mail Deck over the desktop; the arrow keys move through six unread threads, Space opens one, and Esc closes the deck](demo.gif)
 
 Unread Gmail as an overlay on [Omarchy](https://omarchy.org), in the style of
 Repo Deck and Claude Deck. Press a key and the unread threads in your inbox
@@ -16,6 +16,8 @@ The deck follows the Omarchy theme live, and is as see-through as the theme
 makes your terminals.
 
 ## Shortcuts
+
+![Mail Deck open over an empty Omarchy workspace, showing six unread threads](screenshot.png)
 
 | Key             | Action                                  |
 | --------------- | --------------------------------------- |
