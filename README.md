@@ -83,6 +83,22 @@ Gmail: Google asks in the browser, answers on a port on this machine, and the
 refresh token is kept in the desktop keyring (`secret-tool`). It asks for
 `gmail.modify`: read, label, archive and send, never delete.
 
+Sign-in doesn't use PKCE. It listens only on 127.0.0.1 and checks a random
+state on Google's answer, but PKCE, which Google recommends for desktop apps,
+would also stop another program on this machine that caught that answer from
+using it.
+
+### If it asks you to connect again every week
+
+While the project's OAuth consent screen is External and its publishing status
+is Testing, only the accounts listed under Test users can sign in, and Google
+stops the refresh token working after 7 days. Add your own address as a test
+user, and expect Connect Gmail to come back weekly. To stop that, set the
+publishing status to In production: Google then shows an "unverified app"
+warning at sign-in, because `gmail.modify` is a restricted scope, which you
+can click through for your own client. On a Google Workspace account, an
+Internal consent screen has neither the expiry nor the warning.
+
 What each action does in Gmail:
 
 | Action  | In Gmail                                                     |
@@ -116,5 +132,6 @@ o.window("^maildeck$", { float = true, center = true, size = { 860, 760 } })
 
 ## License
 
-MIT. The theme and translation classes follow Omacut and Monologue by David
-Heinemeier Hansson.
+MIT. The starter files come from the Omarchy app templates, and the theme and
+translation classes follow Omacut and Monologue, by David Heinemeier Hansson,
+under the same licence.
